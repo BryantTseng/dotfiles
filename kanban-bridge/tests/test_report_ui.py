@@ -137,6 +137,126 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("arch.png", html_page)
         self.assertIn("Recommended", html_page)
 
+    def test_format_planka_summary_never_leaves_fence_open(self):
+        reply = "\n".join(
+            [
+                "I inspected the screenshot and traced the signal-detection path.",
+                "",
+                "## TL;DR",
+                "",
+                "Nothing asks a strategy whether it wants to trade; a backend task "
+                "evaluates every Active strategy on each closed candle and only "
+                "emits a signal on a confirmed state transition.",
+                "",
+                "## How a signal is (or isn't) produced",
+                "",
+                "```mermaid",
+                "flowchart LR",
+                "  A --> B",
+                "  B --> C",
+                "  C --> D",
+                "  D --> E",
+                "```",
+                "",
+                "More detail after the diagram.",
+                "One more trailing line.",
+                "Extra detail line 1.",
+                "Extra detail line 2.",
+                "Extra detail line 3.",
+                "Extra detail line 4.",
+                "Extra detail line 5.",
+                "Extra detail line 6.",
+                "Extra detail line 7.",
+                "Extra detail line 8.",
+                "Extra detail line 9.",
+                "Extra detail line 10.",
+            ]
+        )
+        out = report_ui.format_planka_summary(reply, [], "http://r/9", "DONE")
+        self.assertEqual(out.count("```") % 2, 0)
+        self.assertGreater(out.index("Open Full Report"), out.rfind("```"))
+
+    def test_extract_tldr_drops_dangling_fence(self):
+        reply = "\n".join(
+            [
+                "Intro line.",
+                "",
+                "## TL;DR",
+                "",
+                "Summary paragraph.",
+                "",
+                "Some more context line.",
+                "",
+                "```mermaid",
+                "flowchart LR",
+                "  A --> B",
+                "  B --> C",
+                "  C --> D",
+                "  D --> E",
+                "  E --> F",
+                "```",
+                "Trailing text.",
+            ]
+        )
+        summary = report_ui._extract_tldr(reply)
+        self.assertEqual(summary.count("```") % 2, 0)
+        self.assertNotIn("flowchart LR", summary)
+        self.assertNotIn("mermaid", summary)
+
+    def test_ensure_balanced_fences_closes_open_block(self):
+        opened = report_ui.ensure_balanced_fences("a\n```mermaid\nx")
+        self.assertEqual(opened.count("```"), 2)
+        self.assertTrue(opened.rstrip().endswith("```"))
+
+        balanced = "a\n```\nb\n```\n"
+        self.assertEqual(report_ui.ensure_balanced_fences(balanced), balanced)
+
+    def test_ensure_balanced_fences_uses_opening_marker(self):
+        tilde = report_ui.ensure_balanced_fences("a\n~~~mermaid\nx")
+        self.assertTrue(tilde.rstrip().endswith("~~~"))
+        self.assertFalse(tilde.rstrip().endswith("```"))
+
+        backtick = report_ui.ensure_balanced_fences("a\n```mermaid\nx")
+        self.assertTrue(backtick.rstrip().endswith("```"))
+
+    def test_format_planka_summary_closes_tilde_fence(self):
+        reply = "\n".join(
+            [
+                "I inspected the screenshot and traced the signal-detection path.",
+                "",
+                "## TL;DR",
+                "",
+                "Nothing asks a strategy whether it wants to trade; a backend task "
+                "evaluates every Active strategy on each closed candle and only "
+                "emits a signal on a confirmed state transition.",
+                "",
+                "## How a signal is (or isn't) produced",
+                "",
+                "~~~mermaid",
+                "flowchart LR",
+                "  A --> B",
+                "  B --> C",
+                "  C --> D",
+                "  D --> E",
+                "~~~",
+                "",
+                "More detail after the diagram.",
+                "Extra detail line 1.",
+                "Extra detail line 2.",
+                "Extra detail line 3.",
+                "Extra detail line 4.",
+                "Extra detail line 5.",
+                "Extra detail line 6.",
+                "Extra detail line 7.",
+                "Extra detail line 8.",
+                "Extra detail line 9.",
+                "Extra detail line 10.",
+            ]
+        )
+        out = report_ui.format_planka_summary(reply, [], "http://r/10", "DONE")
+        self.assertEqual(out.count("~~~") % 2, 0)
+        self.assertGreater(out.index("Open Full Report"), out.rfind("~~~"))
+
 
 if __name__ == "__main__":
     unittest.main()
