@@ -55,6 +55,7 @@ from providers import (
     load_board_provider,
 )
 from report_ui import (
+    ensure_balanced_fences,
     extract_questions,
     format_planka_summary,
     format_qa_reply,
@@ -2117,6 +2118,8 @@ def run_task(
         planka_reply += attach_footer
     if git_footer:
         planka_reply += f"\n\n*{git_footer}*"
+    # Keep fences balanced so appended footers aren't swallowed into an open code block.
+    planka_reply = ensure_balanced_fences(planka_reply)
     BOARD.publish(task_id, placeholder.id, planka_reply)
     reply = planka_reply
 
