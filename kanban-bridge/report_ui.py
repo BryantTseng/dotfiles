@@ -171,35 +171,6 @@ def ensure_balanced_fences(text: str) -> str:
     return text
 
 
-def _extract_tldr(markdown_text: str, max_lines: int = 14, max_chars: int = 900) -> str:
-    """Extract a concise executive summary from the top of a Markdown report."""
-    lines = [ln for ln in markdown_text.strip().splitlines()]
-    if not lines:
-        return ""
-    out: list[str] = []
-    chars = 0
-    open_marker: str | None = None
-    fence_open_at: int | None = None
-    for ln in lines:
-        if len(out) >= max_lines or chars + len(ln) > max_chars:
-            break
-        m = _fence_marker(ln)
-        if m is not None:
-            if open_marker is None:
-                open_marker = m
-                fence_open_at = len(out)
-            elif m == open_marker:
-                open_marker = None
-                fence_open_at = None
-        out.append(ln)
-        chars += len(ln) + 1
-    if open_marker is not None and fence_open_at is not None:
-        # The budget cut landed inside a fenced block: drop the trailing partial
-        # block (excluding its opening line) so the summary never ends mid-fence.
-        out = out[:fence_open_at]
-    return "\n".join(out).rstrip()
-
-
 def format_planka_summary(
     reply: str,
     questions: list[dict[str, Any]],
@@ -208,11 +179,12 @@ def format_planka_summary(
     *,
     long_line_threshold: int = 24,
 ) -> str:
-    """Build a concise Planka comment with a prominent link to the full report.
+    """Build a concise Planka comment that links to the full report.
 
     Short replies without ``QUESTIONS:`` are kept inline with a compact report link.
-    Long replies or replies with ``QUESTIONS:`` are condensed to an executive summary
-    plus a clear action link so the Planka modal stays scannable.
+    Long replies or replies with ``QUESTIONS:`` are reduced to just the report link
+    (the bridge appends the access / proceed / attachment footers afterwards) so the
+    Planka modal stays scannable and the full text lives on the report page.
     """
     lines = reply.splitlines()
     is_long = len(lines) > long_line_threshold or len(reply) > 1400
@@ -221,22 +193,13 @@ def format_planka_summary(
             f"{reply.rstrip()}\n\n[📊 Open Report]({url})" if reply.strip() else f"[📊 Open Report]({url})"
         )
 
-    summary = _extract_tldr(reply)
-    parts: list[str] = []
-    if summary:
-        parts.append(summary)
-        if is_long:
-            parts.append("…")
-
     if questions:
-        q_lines = [f"- **{i}.** {q['prompt']}" for i, q in enumerate(questions, 1)]
-        parts.append("**Questions awaiting your input:**\n" + "\n".join(q_lines))
-        parts.append(f"👉 **[📝 Open Report & Answer Questions ({len(questions)})]({url})**")
-    elif status == "DONE":
-        parts.append(f"👉 **[📊 Open Full Report & Review Actions]({url})**")
-    else:
-        parts.append(f"👉 **[📊 Open Full Report]({url})**")
-    return ensure_balanced_fences("\n\n".join(parts))
+        return ensure_balanced_fences(
+            f"👉 **[📝 Open Report & Answer Questions ({len(questions)})]({url})**"
+        )
+    if status == "DONE":
+        return ensure_balanced_fences(f"👉 **[📊 Open Full Report & Review Actions]({url})**")
+    return ensure_balanced_fences(f"👉 **[📊 Open Full Report]({url})**")
 
 
 # ---------- lightweight, offline, XSS-safe Markdown -> HTML ----------

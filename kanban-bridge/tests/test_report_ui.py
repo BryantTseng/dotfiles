@@ -79,11 +79,13 @@ class ReportUiTests(unittest.TestCase):
         qs = [{"id": "q1", "prompt": "Proceed with A?", "options": [], "multi": False}]
         with_q = report_ui.format_planka_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
         self.assertIn("Open Report & Answer Questions (1)", with_q)
-        self.assertIn("Proceed with A?", with_q)
+        self.assertNotIn("Proceed with A?", with_q)
+        self.assertNotIn("TL;DR", with_q)
 
         long_md = "\n".join(f"Line {i}" for i in range(40))
         long_sum = report_ui.format_planka_summary(long_md, [], "http://r/3", "DONE")
         self.assertIn("Open Full Report & Review Actions", long_sum)
+        self.assertNotIn("Line 0", long_sum)
         self.assertLess(len(long_sum), len(long_md))
 
     def test_markdown_to_html_tables_mermaid_and_xss_escape(self):
@@ -175,33 +177,6 @@ class ReportUiTests(unittest.TestCase):
         out = report_ui.format_planka_summary(reply, [], "http://r/9", "DONE")
         self.assertEqual(out.count("```") % 2, 0)
         self.assertGreater(out.index("Open Full Report"), out.rfind("```"))
-
-    def test_extract_tldr_drops_dangling_fence(self):
-        reply = "\n".join(
-            [
-                "Intro line.",
-                "",
-                "## TL;DR",
-                "",
-                "Summary paragraph.",
-                "",
-                "Some more context line.",
-                "",
-                "```mermaid",
-                "flowchart LR",
-                "  A --> B",
-                "  B --> C",
-                "  C --> D",
-                "  D --> E",
-                "  E --> F",
-                "```",
-                "Trailing text.",
-            ]
-        )
-        summary = report_ui._extract_tldr(reply)
-        self.assertEqual(summary.count("```") % 2, 0)
-        self.assertNotIn("flowchart LR", summary)
-        self.assertNotIn("mermaid", summary)
 
     def test_ensure_balanced_fences_closes_open_block(self):
         opened = report_ui.ensure_balanced_fences("a\n```mermaid\nx")

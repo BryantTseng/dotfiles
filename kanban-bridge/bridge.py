@@ -2112,7 +2112,7 @@ def run_task(
     )
     if access_footer:
         planka_reply += access_footer
-    if plan_only and status != "DONE" and not reply.startswith("⚠️"):
+    if plan_only and status != "DONE" and not access_footer and not reply.startswith("⚠️"):
         planka_reply += proceed_block(task_id, placeholder.id)
     if attach_footer:
         planka_reply += attach_footer
