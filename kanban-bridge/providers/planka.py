@@ -521,9 +521,22 @@ class PlankaBoard(BoardProvider):
         authors = {comment.author_username, doer_username}
         return bool(self.bot_api_key) and self.bot_username in authors
 
-    def sync_checklist(self, task_id: str, list_name: str, items: list[tuple[str, bool]]) -> None:
-        """Create or update a native Planka Task List (`showOnFrontOfCard=True`) on a card."""
-        if not items:
+    def sync_checklist(
+        self,
+        task_id: str,
+        list_name: str,
+        items: list[tuple[str, bool]],
+        *,
+        replace: bool = False,
+    ) -> None:
+        """Create or update a native Planka Task List (`showOnFrontOfCard=True`) on a card.
+
+        By default (`replace=False`) the sync is append/update-only: matching items are
+        updated and new items are added, but items already on the card are left untouched.
+        With `replace=True` the passed `items` are authoritative: any existing item whose
+        normalized text is not present is deleted, and an empty `items` clears the list.
+        """
+        if not items and not replace:
             return
         data = self._api("GET", f"/cards/{task_id}") or {}
         inc = data.get("included") or {}
@@ -536,6 +549,10 @@ class PlankaBoard(BoardProvider):
             None,
         )
         if tl is None:
+            if not items:
+                # replace-clear for a list that does not exist yet: nothing to do
+                # (never create an empty list).
+                return
             max_pos = max((t.get("position") or 0 for t in task_lists), default=0)
             tl = self._api(
                 "POST",
@@ -552,6 +569,16 @@ class PlankaBoard(BoardProvider):
         existing_items = [t for t in tasks if str(t.get("taskListId")) == tl_id]
         by_norm = {(t.get("name") or "").strip().lower(): t for t in existing_items}
         max_item_pos = max((t.get("position") or 0 for t in existing_items), default=0)
+
+        if replace:
+            incoming = {raw.strip()[:1024].lower() for raw, _ in items if raw.strip()}
+            for t in existing_items:
+                norm = (t.get("name") or "").strip().lower()
+                if norm not in incoming:
+                    tid = t.get("id")
+                    if tid:
+                        self._api("DELETE", f"/tasks/{tid}", api_key=self.bot_api_key)
+                    by_norm.pop(norm, None)
 
         for raw_name, is_done in items:
             name = raw_name.strip()[:1024]

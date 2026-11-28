@@ -812,6 +812,114 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
             self.assertIn(color, valid_colors, f"invalid Planka v2 color {color!r} for #{hx}")
 
 
+class TestPlankaChecklistReplace(unittest.TestCase):
+    """`sync_checklist(..., replace=...)` reconciliation semantics."""
+
+    def _board_with(self, tasks):
+        board = PlankaBoard(
+            base_url="http://127.0.0.1:3000",
+            api_key="admin-key",
+            webhook_url="http://127.0.0.1:8787/planka",
+            webhook_secret="sec",
+            bot_api_key="bot-key",
+            bot_username="agy",
+        )
+        calls: list[tuple[str, str, dict | None, str | None]] = []
+
+        def fake_api(method: str, path: str, payload=None, *, api_key=None):
+            calls.append((method, path, payload, api_key))
+            if method == "GET" and path == "/cards/c1":
+                return {
+                    "item": {"id": "c1", "boardId": "b1"},
+                    "included": {
+                        "taskLists": [{"id": "tl1", "name": "Implementation"}],
+                        "tasks": tasks,
+                    },
+                }
+            if method == "POST" and path == "/task-lists/tl1/tasks":
+                return {"item": {"id": "created-1", "name": (payload or {}).get("name"), "isCompleted": False}}
+            if method == "POST" and path == "/cards/c1/task-lists":
+                return {"item": {"id": "tl-new", "name": (payload or {}).get("name")}}
+            return {"item": {}}
+
+        board._api = fake_api  # type: ignore[method-assign]
+        return board, calls
+
+    def test_replace_renamed_item_deletes_old_and_posts_new(self):
+        board, calls = self._board_with(
+            [{"id": "old1", "taskListId": "tl1", "name": "Old wording", "isCompleted": False}]
+        )
+        board.sync_checklist("c1", "Implementation", [("New wording", False)], replace=True)
+        deletes = [p for m, p, _, _ in calls if m == "DELETE"]
+        posts = [(p, pl) for m, p, pl, _ in calls if m == "POST" and p == "/task-lists/tl1/tasks"]
+        self.assertEqual(deletes, ["/tasks/old1"])
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][1]["name"], "New wording")
+        # Rename is a delete+create, never an in-place PATCH that would leave a duplicate.
+        self.assertFalse([p for m, p, _, _ in calls if m == "PATCH"])
+
+    def test_append_only_never_deletes(self):
+        board, calls = self._board_with(
+            [{"id": "t1", "taskListId": "tl1", "name": "Existing", "isCompleted": False}]
+        )
+        board.sync_checklist("c1", "Implementation", [("Brand new", False)])
+        self.assertFalse([p for m, p, _, _ in calls if m == "DELETE"])
+        posts = [(p, pl) for m, p, pl, _ in calls if m == "POST" and p == "/task-lists/tl1/tasks"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][1]["name"], "Brand new")
+
+    def test_replace_empty_clears_list(self):
+        board, calls = self._board_with(
+            [
+                {"id": "t1", "taskListId": "tl1", "name": "One", "isCompleted": False},
+                {"id": "t2", "taskListId": "tl1", "name": "Two", "isCompleted": True},
+            ]
+        )
+        board.sync_checklist("c1", "Implementation", [], replace=True)
+        deletes = sorted(p for m, p, _, _ in calls if m == "DELETE")
+        self.assertEqual(deletes, ["/tasks/t1", "/tasks/t2"])
+        # No new item and no new list created.
+        self.assertFalse([p for m, p, _, _ in calls if m == "POST"])
+
+    def test_replace_empty_missing_list_is_noop(self):
+        board, calls = self._board_with([])
+        board.sync_checklist("c1", "Does Not Exist", [], replace=True)
+        self.assertFalse([p for m, p, _, _ in calls if m in ("POST", "DELETE", "PATCH")])
+
+    def test_replace_missing_id_does_not_raise_and_skips_delete(self):
+        board, calls = self._board_with(
+            [
+                {"taskListId": "tl1", "name": "ghost", "isCompleted": False},
+                {"id": "t1", "taskListId": "tl1", "name": "Stale", "isCompleted": False},
+            ]
+        )
+        board.sync_checklist("c1", "Implementation", [("Kept", False)], replace=True)
+        deletes = [p for m, p, _, _ in calls if m == "DELETE"]
+        self.assertEqual(deletes, ["/tasks/t1"])
+
+    def test_is_reserved_checklist_detects_live_list(self):
+        import os
+        os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+        import bridge
+
+        self.assertTrue(bridge._is_reserved_checklist("Subagents & Tasks"))
+        self.assertTrue(bridge._is_reserved_checklist("subagents & tasks"))
+        self.assertTrue(bridge._is_reserved_checklist("  SUBAGENTS & TASKS  "))
+        self.assertFalse(bridge._is_reserved_checklist("Implementation"))
+
+    def test_extract_checklists_empty_block_clears(self):
+        import os
+        os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+        import bridge
+
+        raw = "Summary of work.\n\nCHECKLIST: Implementation\n\nAll ready for your review."
+        cleaned, cls = bridge.extract_checklists(raw)
+        self.assertEqual(cls, [("Implementation", [])])
+        self.assertNotIn("CHECKLIST:", cleaned)
+        self.assertIn("Summary of work.", cleaned)
+        self.assertIn("All ready for your review.", cleaned)
+
+
 class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
     def test_agent_workdir_for_agy_and_claude_modes(self):
         with tempfile.TemporaryDirectory() as tmp:

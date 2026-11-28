@@ -111,6 +111,7 @@ ORCHESTRATOR_MODEL = _default_orchestrator_model(AGENT_NAME, ENV)
 WORKTREE_LABEL = "worktree"
 INPLACE_LABEL = "in-place"
 SCRATCH_LABEL = "scratch"
+SUBTASK_LIST_NAME = "Subagents & Tasks"
 REPO_LABEL_PREFIX = "repo:"
 SESSION_PREFIX = "session:"
 SESSION_COLOR = "9e9e9e"
@@ -722,9 +723,10 @@ def system_prompt(
             "- If there is nothing to plan or implement (the request is already satisfied or needs no change), "
             "end this turn with `STATUS: DONE` instead. Before reporting DONE, review every open item on the "
             "card's checklist (subtasks): verify each one yourself (e.g. merged PR, deployed stack, passing "
-            "tests) and, if it is complete, re-send it as a `CHECKLIST:` block with `- [x]` using the exact same "
-            "name. Only items that genuinely need a human decision or a manual step you cannot do should stay "
-            "open; if any do, report NEEDS_INPUT and list just those."
+            "tests) and, if it is complete, re-send it as a `CHECKLIST:` block with `- [x]`, keeping the "
+            "item text byte-identical (only the checkbox state may change — renaming or rewording creates a "
+            "duplicate item and orphans the old one). Only items that genuinely need a human decision or a "
+            "manual step you cannot do should stay open; if any do, report NEEDS_INPUT and list just those."
         )
 
     if orchestrator:
@@ -758,6 +760,8 @@ def system_prompt(
         "CHECKLIST: <Checklist Name>\n"
         "- [x] Completed step\n"
         "- [ ] Remaining or manual step for the user (e.g. build/run container, configure secrets)\n"
+        "Item text must stay exactly identical across updates; only the checkbox state may change — "
+        "renaming or rewording an item creates a duplicate item and orphans the old one.\n"
         "Use this whenever there are multi-step milestones or remaining manual steps so the user sees "
         "progress right on the card face."
     )
@@ -981,14 +985,18 @@ def extract_checklists(text: str) -> tuple[str, list[tuple[str, list[tuple[str, 
                     j += 1
                 else:
                     break
-            if items:
-                checklists.append((name, items))
-                i = j
-                continue
+            checklists.append((name, items))
+            i = j
+            continue
         kept.append(lines[i])
         i += 1
     cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
     return cleaned, checklists
+
+
+def _is_reserved_checklist(name: str) -> bool:
+    """True for the live 'Subagents & Tasks' list, which must stay append-only."""
+    return name.strip().lower() == SUBTASK_LIST_NAME.lower()
 
 
 # ---------- access grants (approved by user in comments or confirm page) ----------
@@ -2031,8 +2039,12 @@ def run_task(
     reply, checklists = extract_checklists(reply)
     for cl_name, cl_items in checklists:
         try:
-            BOARD.sync_checklist(task_id, cl_name, cl_items)
-            log.info("task %s: synced checklist %r (%d items)", task_id, cl_name, len(cl_items))
+            if _is_reserved_checklist(cl_name):
+                BOARD.sync_checklist(task_id, cl_name, cl_items)
+                log.info("task %s: appended to reserved checklist %r (%d items)", task_id, cl_name, len(cl_items))
+            else:
+                BOARD.sync_checklist(task_id, cl_name, cl_items, replace=True)
+                log.info("task %s: synced checklist %r (%d items)", task_id, cl_name, len(cl_items))
         except Exception:
             log.exception("task %s: syncing checklist %r failed", task_id, cl_name)
 
@@ -2110,8 +2122,8 @@ def run_task(
 
     if status == "DONE":
         try:
-            if not BOARD.open_checklist_items(task_id, exclude_lists={"Subagents & Tasks"}):
-                BOARD.complete_checklists(task_id, {"Subagents & Tasks"})
+            if not BOARD.open_checklist_items(task_id, exclude_lists={SUBTASK_LIST_NAME}):
+                BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
         except Exception:
             log.warning("task %s: completing Subagents & Tasks checklist failed", task_id, exc_info=True)
         try:

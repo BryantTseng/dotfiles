@@ -536,8 +536,19 @@ class BoardProvider(ABC):
         """
         return None
 
-    def sync_checklist(self, task_id: str, list_name: str, items: list[tuple[str, bool]]) -> None:
-        """Create or update a named checklist (`[(text, is_completed), ...]`) on a card."""
+    def sync_checklist(
+        self,
+        task_id: str,
+        list_name: str,
+        items: list[tuple[str, bool]],
+        *,
+        replace: bool = False,
+    ) -> None:
+        """Create or update a named checklist (`[(text, is_completed), ...]`) on a card.
+
+        With `replace=True` the passed `items` are authoritative (existing items not present
+        are removed; empty `items` clears the list); the default is append/update-only.
+        """
         return None
 
     def complete_checklists(
