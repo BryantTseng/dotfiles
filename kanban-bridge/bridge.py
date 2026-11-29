@@ -32,6 +32,7 @@ import queue
 import re
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -44,6 +45,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from planka_stack import PLANKA_HOST, PLANKA_PORT, bring_up as bring_up_planka, is_planka_path, upstream_target
 from providers import (
     AgentProvider,
     BoardProvider,
@@ -1135,7 +1137,7 @@ def apply_access_decisions(task: Task, comments: list[Comment], pending: list[st
     return notes
 
 
-APPROVAL_BASE = ENV.get("BRIDGE_APPROVAL_BASE", f"http://localhost:{PORT}")
+APPROVAL_BASE = ENV.get("BRIDGE_APPROVAL_BASE") or ENV.get("BRIDGE_PUBLIC_URL", f"http://localhost:{PORT}")
 
 
 def sign_access(task_id: str, request_comment_id: str, action: str, items: list[str]) -> str:
@@ -2706,6 +2708,19 @@ def create_board_workspace(name: str, git_url: str | None = None) -> dict:
     return {"board": board, "path": str(repo_dir)}
 
 
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send_html(self, status: int, page: str):
         data = page.encode()
@@ -2763,9 +2778,100 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _proxy_planka(self):
+        if self.headers.get("Transfer-Encoding"):
+            return self._send_json(501, {"error": "chunked request bodies are not proxied"})
+        upgrade = "upgrade" in self.headers.get("Connection", "").lower()
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(length) if length else b""
+        try:
+            upstream = socket.create_connection((PLANKA_HOST, PLANKA_PORT), timeout=10)
+        except OSError:
+            return self._send_json(502, {"error": "Planka is not reachable"})
+        upstream.settimeout(None)
+        head = [f"{self.command} {upstream_target(self.path)} HTTP/1.1"]
+        for k, v in self.headers.items():
+            if k.lower() in HOP_BY_HOP_HEADERS:
+                continue
+            head.append(f"{k}: {v}")
+        if upgrade:
+            head += ["Connection: Upgrade", f"Upgrade: {self.headers.get('Upgrade', '')}"]
+        else:
+            head.append("Connection: close")
+        try:
+            upstream.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + body)
+        except OSError:
+            upstream.close()
+            return self._send_json(502, {"error": "Planka is not reachable"})
+        if upgrade:
+            return self._tunnel(upstream)
+        try:
+            while True:
+                chunk = upstream.recv(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except OSError:
+            log.warning("Planka proxy connection dropped")
+        finally:
+            upstream.close()
+        self.close_connection = True
+
+    def _tunnel(self, upstream):
+        def pump_up():
+            try:
+                while True:
+                    data = self.rfile.read1(65536)
+                    if not data:
+                        break
+                    upstream.sendall(data)
+            except OSError:
+                pass
+            finally:
+                try:
+                    upstream.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+        threading.Thread(target=pump_up, daemon=True).start()
+        try:
+            while True:
+                data = upstream.recv(65536)
+                if not data:
+                    break
+                self.wfile.write(data)
+        except OSError:
+            pass
+        finally:
+            upstream.close()
+            self.close_connection = True
+
+    def _planka_or_404(self):
+        if is_planka_path(urllib.parse.urlsplit(self.path).path):
+            return self._proxy_planka()
+        self.send_response(404)
+        self.end_headers()
+
+    def do_PUT(self):
+        return self._planka_or_404()
+
+    def do_PATCH(self):
+        return self._planka_or_404()
+
+    def do_DELETE(self):
+        return self._planka_or_404()
+
+    def do_HEAD(self):
+        return self._planka_or_404()
+
+    def do_OPTIONS(self):
+        return self._planka_or_404()
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        if is_planka_path(path):
+            return self._proxy_planka()
         if path == "/" or path == "/ui":
             return self._send_html(200, DASHBOARD_HTML)
         if self.path.startswith("/access?"):
@@ -2796,7 +2902,7 @@ class Handler(BaseHTTPRequestHandler):
                     "active_jobs": active_jobs(),
                     "repos": sorted(discover_repos()),
                     "boards_overview": boards_overview(force=force_boards),
-                    "planka_url": ENV.get("PLANKA_URL", "http://localhost:3000"),
+                    "planka_url": ENV.get("PLANKA_URL", "http://localhost:8787/board"),
                     "env_path": str(ENV_FILE_PATH),
                     "settings": settings,
                     "pricing": get_pricing_overview(ENV, settings),
@@ -2836,6 +2942,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        if is_planka_path(path):
+            return self._proxy_planka()
         if self.path.startswith("/access?"):
             return self._access("POST")
         if self.path.startswith("/proceed?"):
@@ -3030,6 +3138,13 @@ def main() -> None:
     TASKS_ROOT.mkdir(parents=True, exist_ok=True)
     REPOS_ROOT.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
+
+    if BOARD_NAME == "planka":
+        try:
+            ENV.update(bring_up_planka(ENV_FILE_PATH))
+        except Exception:
+            log.exception("Planka setup failed")
+            raise SystemExit(1)
 
     BOARD = load_board_provider(BOARD_NAME, ENV)
     AGENT = load_agent_provider(AGENT_NAME, ENV)

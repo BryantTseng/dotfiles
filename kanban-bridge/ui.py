@@ -456,7 +456,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="hint" id="subtitle">Loading status...</div>
     </div>
     <div class="actions">
-      <a id="planka-link" href="http://localhost:3000" target="_blank" rel="noopener"><button type="button">Open Planka</button></a>
+      <a id="planka-link" href="http://localhost:8787/board" target="_blank" rel="noopener"><button type="button">Open Planka</button></a>
       <button type="button" onclick="refreshAll(true)">Refresh</button>
       <button type="button" class="primary" onclick="serviceAction('restart')">Restart Bridge</button>
       <button type="button" class="danger" onclick="serviceAction('stop')">Stop Bridge</button>

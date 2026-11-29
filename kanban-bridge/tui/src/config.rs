@@ -25,7 +25,7 @@ impl Config {
             base_url: vars
                 .get("PLANKA_URL")
                 .cloned()
-                .unwrap_or_else(|| "http://localhost:3000".into())
+                .unwrap_or_else(|| "http://localhost:8787/board".into())
                 .trim_end_matches('/')
                 .to_string(),
             api_key,

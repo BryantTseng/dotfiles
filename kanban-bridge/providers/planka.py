@@ -108,9 +108,10 @@ class PlankaBoard(BoardProvider):
         bot_username: str = "bridge",
         bot_marker: str = "🤖 Bridge",
         reconcile_interval: int = 60,
+        api_base: str | None = None,
     ):
         self.base_url = base_url.rstrip("/")
-        self.api_url = self.base_url + "/api"
+        self.api_url = (api_base or self.base_url).rstrip("/") + "/api"
         self.api_key = api_key
         self.webhook_secret = webhook_secret
         self.webhook_url = webhook_url
@@ -124,8 +125,10 @@ class PlankaBoard(BoardProvider):
     def from_env(cls, env: dict[str, str]) -> "PlankaBoard":
         port = int(env.get("BRIDGE_PORT", "8787"))
         bot_user = env.get("BOT_USERNAME", "bridge")
+        public_url = env.get("PLANKA_URL", "http://localhost:8787/board")
         return cls(
-            base_url=env.get("PLANKA_URL", "http://localhost:3000"),
+            base_url=public_url,
+            api_base="http://127.0.0.1:3000",
             api_key=env["PLANKA_API_KEY"],
             webhook_secret=env["WEBHOOK_SECRET"],
             webhook_url=env.get("PLANKA_WEBHOOK_URL", f"http://127.0.0.1:{port}/planka"),
