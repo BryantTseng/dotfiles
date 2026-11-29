@@ -608,6 +608,50 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+PR_URL_RE = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
+
+
+def branch_pr_urls(cwd: Path, branch: str) -> list[str]:
+    """PR URLs for `branch` (any state), as seen by the host's `gh` CLI."""
+    if not branch:
+        return []
+    try:
+        res = subprocess.run(
+            ["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[].url"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        log.warning("gh pr list for %s failed in %s", branch, cwd, exc_info=True)
+        return []
+    if res.returncode != 0:
+        log.info("gh pr list for %s exited %d: %s", branch, res.returncode, res.stderr.strip()[:200])
+        return []
+    return [u for u in res.stdout.split() if PR_URL_RE.fullmatch(u)]
+
+
+def announce_pr_links(task_id: str, targets: list[tuple[Path, str]]) -> None:
+    """Post one card comment per PR opened on the run's branches, skipping PRs already announced."""
+    urls = list(dict.fromkeys(u for cwd, branch in targets for u in branch_pr_urls(cwd, branch)))
+    if not urls:
+        return
+    try:
+        known = set(PR_URL_RE.findall("\n".join(c.body_raw or c.body_text for c in BOARD.get_comments(task_id))))
+    except Exception:
+        log.warning("task %s: reading comments for PR links failed", task_id, exc_info=True)
+        return
+    for url in urls:
+        if url in known:
+            continue
+        try:
+            BOARD.post_comment(task_id, f"🔗 Pull request: {url}")
+            log.info("task %s: announced PR %s", task_id, url)
+        except Exception:
+            log.warning("task %s: posting PR link failed", task_id, exc_info=True)
+
+
 def ensure_repo(cwd: Path) -> None:
     if (cwd / ".git").exists():
         return
@@ -2122,6 +2166,13 @@ def run_task(
     planka_reply = ensure_balanced_fences(planka_reply)
     BOARD.publish(task_id, placeholder.id, planka_reply)
     reply = planka_reply
+
+    if repo_ctx and cwd is not None:
+        if repo_ctx.get("multi_repo"):
+            pr_targets = [(r["worktree"], r["branch"]) for r in repo_ctx.get("repos") or []]
+        else:
+            pr_targets = [(cwd, git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or repo_ctx["branch"])]
+        announce_pr_links(task_id, pr_targets)
 
     if status == "DONE":
         try:
