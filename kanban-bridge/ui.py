@@ -442,6 +442,8 @@ DASHBOARD_HTML = """<!doctype html>
   }
   .badge.worktree { color: #79c0ff; border-color: rgba(88,166,255,0.4); background: rgba(56,139,253,0.12); }
   .badge.scratch { color: var(--muted); background: var(--input); }
+  .board-create { display: flex; gap: 8px; flex-wrap: wrap; }
+  .board-create input { flex: 1; min-width: 160px; }
   .col-ok { color: var(--green); font-size: 0.8rem; }
   .col-warn { color: var(--yellow); font-size: 0.8rem; }
 </style>
@@ -484,6 +486,17 @@ DASHBOARD_HTML = """<!doctype html>
       </table>
     </div>
     <div class="hint" id="unlinked-repos" style="margin-top:10px;"></div>
+
+    <h3 style="margin-top:18px;">New Board</h3>
+    <div class="hint" style="margin-bottom:8px;">
+      Creates a git repo named after the board in the repos root (or clones the URL), then a Planka board with the standard columns.
+    </div>
+    <div class="board-create">
+      <input id="new-board-name" placeholder="board-name" pattern="[a-z0-9][a-z0-9._-]*" autocomplete="off">
+      <input id="new-board-url" placeholder="Git remote URL (optional)" autocomplete="off">
+      <button type="button" class="primary" onclick="createBoard()">Create Board</button>
+    </div>
+    <div class="hint" id="new-board-status" style="margin-top:8px;"></div>
   </div>
 
   <div class="card">
@@ -949,6 +962,37 @@ async function saveSettings(andRestart) {
     setToast(e.message, true);
   }
   return false;
+}
+
+async function createBoard() {
+  const nameEl = document.getElementById("new-board-name");
+  const urlEl = document.getElementById("new-board-url");
+  const statusEl = document.getElementById("new-board-status");
+  const name = nameEl.value.trim();
+  if (!name) {
+    statusEl.textContent = "Board name is required.";
+    statusEl.className = "col-warn";
+    return;
+  }
+  statusEl.textContent = "Creating board...";
+  statusEl.className = "hint";
+  try {
+    const res = await fetch("/api/boards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, git_url: urlEl.value.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Create failed");
+    statusEl.textContent = `Created board "${data.board.name}" at ${data.path}`;
+    statusEl.className = "col-ok";
+    nameEl.value = "";
+    urlEl.value = "";
+    await refreshAll(true);
+  } catch (e) {
+    statusEl.textContent = e.message;
+    statusEl.className = "col-warn";
+  }
 }
 
 async function serviceAction(action) {

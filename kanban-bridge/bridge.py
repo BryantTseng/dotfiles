@@ -2658,6 +2658,54 @@ def boards_overview(force: bool = False) -> dict:
     return result
 
 
+BOARD_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def create_board_workspace(name: str, git_url: str | None = None) -> dict:
+    """Create a git repo under REPOS_ROOT and a matching board with the standard columns."""
+    name = (name or "").strip().lower()
+    if not BOARD_NAME_RE.match(name):
+        raise ValueError("Board name must be lowercase letters, digits, '.', '_' or '-' (max 64 chars)")
+    git_url = (git_url or "").strip() or None
+
+    repo_dir = REPOS_ROOT / name
+    if repo_dir.exists():
+        raise ValueError(f"Directory already exists: {repo_dir}")
+    if any(str(b.get("name") or "").strip().lower() == name for b in BOARD.list_boards()):
+        raise ValueError(f"A board named {name!r} already exists")
+
+    REPOS_ROOT.mkdir(parents=True, exist_ok=True)
+    identity = ["-c", "user.name=kanban-bridge", "-c", "user.email=kanban-bridge@localhost"]
+    try:
+        if git_url:
+            subprocess.run(
+                ["git", "clone", git_url, str(repo_dir)],
+                check=True, capture_output=True, text=True, timeout=600,
+            )
+        else:
+            subprocess.run(
+                ["git", "init", "-b", "main", str(repo_dir)],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+            subprocess.run(
+                ["git", *identity, "-C", str(repo_dir), "commit", "--allow-empty", "-m", "Initial commit"],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+    except subprocess.CalledProcessError as e:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+        raise ValueError(f"git failed: {(e.stderr or e.stdout or str(e)).strip()}") from e
+
+    try:
+        board = BOARD.create_board(name, STANDARD_COLUMNS)
+    except Exception:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+        raise
+
+    with _BOARDS_CACHE_LOCK:
+        _BOARDS_CACHE["data"] = None
+    return {"board": board, "path": str(repo_dir)}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send_html(self, status: int, page: str):
         data = page.encode()
@@ -2812,6 +2860,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": True, "updated": updated, "restarting": restarted})
             except Exception as e:
                 return self._send_json(400, {"error": str(e)})
+        if path == "/api/boards":
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+                result = create_board_workspace(str(data.get("name") or ""), data.get("git_url"))
+                return self._send_json(200, {"ok": True, **result})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("create board failed")
+                return self._send_json(500, {"error": str(e)})
         if path == "/api/service":
             body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             try:
