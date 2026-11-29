@@ -1,8 +1,8 @@
 ---
 name: kanban-bridge
 description: >-
-  Operate, inspect, debug, modify, and back up the local Planka v2 <-> Agy
-  kanban board and bridge (~/workspace/kanban-bridge/ ->
+  Operate, inspect, debug, modify, and back up the Planka v2 <-> Agy
+  kanban board (local or remote) and the local bridge (~/workspace/kanban-bridge/ ->
   ~/workspace/dotfiles/kanban-bridge/). Trigger whenever listing/creating/moving/
   commenting on kanban cards, checking board or bridge status, managing the
   kanban-bridge systemd service, inspecting kanban task directories, or adding
@@ -11,7 +11,7 @@ description: >-
 
 # Kanban Bridge (`~/workspace/kanban-bridge/`)
 
-Self-hosted **Planka v2** board (live WebSockets + PostgreSQL) bridged to headless **`agy --sandbox`** or **Claude Code (`claude`)** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BRIDGE_AGENT_PROVIDER=agy|claude`).
+**Planka v2** board (live WebSockets + PostgreSQL; may be hosted on this machine or remotely) bridged to headless **`agy --sandbox`** or **Claude Code (`claude`)** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BRIDGE_AGENT_PROVIDER=agy|claude`).
 
 ## Critical Safety Rules
 
@@ -31,7 +31,7 @@ Always prefer the bundled helper CLI (it loads `PLANKA_API_KEY` from `~/.config/
 ```bash
 KANBAN=~/workspace/dotfiles/skills/shared/kanban-bridge/scripts/kanban.py
 
-# Check Planka API + bridge health
+# Check Planka API (at PLANKA_URL, may be remote) + bridge health
 $KANBAN health
 
 # List all columns and cards (add --json for machine-readable output)
@@ -84,9 +84,9 @@ $KANBAN delete <card_id>
 
 `scripts/kanban.py` resolves the board, lists, and labels dynamically from `~/.config/kanban-bridge/env` (defaulting to the board matching `BRIDGE_TRIGGER_LABEL`, else `Agy`), so it works across Linux and macOS installations without hardcoded IDs.
 
-- **UI / API:** `PLANKA_URL` (default `http://localhost:3000`, API at `/api` via `X-Api-Key`)
+- **UI / API:** `PLANKA_URL` from `~/.config/kanban-bridge/env` (API at `/api` via `X-Api-Key`). Never assume a host or port; the bridge derives it from `BRIDGE_PUBLIC_URL` (default `http://localhost:8787/board`) and it can point to a remote Planka.
 - **Bot user:** `BOT_USERNAME` (board `editor` role — handles moves, checklists, labels, attachments, and comments)
-- **Compose stack:** `~/workspace/kanban-bridge/planka/docker-compose.yml` (`planka` + `planka-postgres` on `127.0.0.1:5433`)
+- **Local hosting only:** `~/workspace/kanban-bridge/planka/docker-compose.yml` (`planka` + `planka-postgres` on `127.0.0.1:5433`). Only relevant when Planka runs on this machine; a remote board has no local compose stack to manage.
 
 | Order | List | Role |
 | :---: | :--- | :--- |
@@ -110,7 +110,7 @@ $KANBAN delete <card_id>
 - **Live Task Lists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands (`agy`), and `Agent`/`Task`/`TodoWrite` calls (`claude`) automatically stream live into a native `Subagents & Tasks` checklist on the card (`showOnFrontOfCard: true`) and check off when finished.
 - **Two-Way Card Attachments:** Card attachments are auto-downloaded into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card as `Agy`.
 - **Host audit logs:** `~/.local/share/kanban-bridge/logs/<conversation-id>.jsonl`
-- **Service commands:**
+- **Bridge service commands** (the bridge always runs on this machine, even when the board is remote):
   ```bash
   lsof -iTCP:8787 -sTCP:LISTEN
   curl -sf http://127.0.0.1:8787/health
@@ -121,7 +121,7 @@ $KANBAN delete <card_id>
   ~/workspace/kanban-bridge/run.sh
   ```
 - **Editing `bridge.py` or `providers/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
-- **Backup Planka DB:**
+- **Backup Planka DB** (local hosting only; for a remote board, run the equivalent on the host that runs Planka, or ask the user):
   ```bash
   docker exec planka-postgres pg_dump -U postgres planka | gzip > planka-$(date +%F).sql.gz
   ```
