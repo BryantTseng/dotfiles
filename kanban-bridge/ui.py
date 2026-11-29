@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from providers import (
     _load_openrouter_pricing,
@@ -317,6 +317,160 @@ def list_recent_logs(logs_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
     return out
 
 
+_TASK_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _dir_size_bytes(path: Path) -> int:
+    """Sum of file sizes under `path`, skipping symlinks/follow-links; never raises."""
+    total = 0
+
+    def _on_error(_exc: OSError) -> None:
+        return
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(path, onerror=_on_error, followlinks=False):
+            # Never descend into symlinked directories (guard against cycles).
+            dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+            for fname in filenames:
+                fp = Path(dirpath) / fname
+                if fp.is_symlink():
+                    continue
+                try:
+                    total += fp.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
+
+
+def list_task_dirs(tasks_root: Path) -> dict[str, Any]:
+    """Return the tasks root path (str), existence, total size, and per-child-dir sizes/mtimes."""
+    root = tasks_root.expanduser()
+    result: dict[str, Any] = {
+        "root": str(root),
+        "exists": False,
+        "total_bytes": 0,
+        "count": 0,
+        "dirs": [],
+    }
+    if not root.is_dir():
+        return result
+    result["exists"] = True
+    try:
+        children = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return result
+
+    dirs: list[dict[str, Any]] = []
+    total = 0
+    for child in children:
+        try:
+            if child.is_symlink():
+                continue
+            if child.is_dir():
+                size = _dir_size_bytes(child)
+                try:
+                    mtime = int(child.stat().st_mtime)
+                except OSError:
+                    mtime = 0
+                dirs.append({"name": child.name, "size_bytes": size, "mtime": mtime})
+                total += size
+            elif child.is_file():
+                try:
+                    total += child.stat().st_size
+                except OSError:
+                    pass
+        except OSError:
+            continue
+
+    result["dirs"] = dirs
+    result["count"] = len(dirs)
+    result["total_bytes"] = total
+    return result
+
+
+def _prune_git_worktree(target: Path) -> None:
+    """Best-effort `git worktree prune` when `target` is a git worktree; never raises."""
+    try:
+        git_file = target / ".git"
+        if not git_file.is_file():
+            return
+        content = git_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not content.startswith("gitdir:"):
+            return
+        gitdir = Path(content.split(":", 1)[1].strip())
+        if not gitdir.is_absolute():
+            gitdir = (target / gitdir).resolve()
+        # gitdir is <mainrepo>/.git/worktrees/<name>, so the main repo is 3 parents up.
+        mainrepo = gitdir.parent.parent.parent
+        subprocess.run(
+            ["git", "-C", str(mainrepo), "worktree", "prune"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def delete_task_dir(tasks_root: Path, name: str) -> dict[str, Any]:
+    """Delete a single immediate child directory under the tasks root, with traversal guards."""
+    raw = (name or "").strip()
+    if not raw or raw in (".", "..") or not _TASK_DIR_NAME_RE.match(raw):
+        raise ValueError("Invalid task directory name")
+    root = tasks_root.expanduser().resolve()
+    target = (root / raw).resolve()
+    if target.parent != root:
+        raise ValueError("Invalid task directory path")
+    if not target.is_dir():
+        raise FileNotFoundError(f"Task directory not found: {raw}")
+    freed = _dir_size_bytes(target)
+    _prune_git_worktree(target)
+    shutil.rmtree(target)
+    return {"deleted": raw, "path": str(target), "freed_bytes": freed}
+
+
+def delete_all_task_dirs(tasks_root: Path) -> dict[str, Any]:
+    """Delete every immediate subdirectory under the tasks root (never the root itself)."""
+    root = tasks_root.expanduser()
+    deleted: list[str] = []
+    failed: list[dict[str, str]] = []
+    freed = 0
+    if not root.is_dir():
+        return {"deleted": deleted, "freed_bytes": 0, "failed": failed}
+    try:
+        children = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError as e:
+        return {"deleted": deleted, "freed_bytes": 0, "failed": [{"name": str(root), "error": str(e)}]}
+    for child in children:
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+        except OSError:
+            continue
+        try:
+            res = delete_task_dir(root, child.name)
+            deleted.append(str(res["deleted"]))
+            freed += int(res.get("freed_bytes") or 0)
+        except Exception as e:
+            failed.append({"name": child.name, "error": str(e)})
+    return {"deleted": deleted, "freed_bytes": freed, "failed": failed}
+
+
+def task_dir_conflicts_active(name: str, active_task_ids: Iterable[str]) -> bool:
+    """True if `name` belongs to an in-flight task (`task-<id>` word-boundary match)."""
+    n = str(name or "")
+    for tid in active_task_ids:
+        t = str(tid or "").strip()
+        if not t:
+            continue
+        if re.search(rf"(?:^|-)task-{re.escape(t)}(?:-|$)", n):
+            return True
+    return False
+
+
 def read_log_tail(logs_dir: Path, session_id: str, tail: int = 200) -> dict[str, Any]:
     """Safely read the last `tail` lines of a session log."""
     sid = (session_id or "").strip()
@@ -500,6 +654,25 @@ DASHBOARD_HTML = """<!doctype html>
   </div>
 
   <div class="card">
+    <h2>Task Directories <span class="pill" id="tasks-total">-</span></h2>
+    <div class="hint" id="tasks-root" style="margin-bottom:10px;">Loading tasks root...</div>
+    <div style="overflow-x:auto;">
+      <table class="board-table">
+        <thead>
+          <tr><th>Directory</th><th>Size</th><th>Modified</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="tasks-body">
+          <tr><td colspan="4" class="hint">Loading task directories...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="row-actions">
+      <button type="button" class="danger" onclick="deleteAllTasks()">Delete All Task Directories</button>
+      <span class="hint">Deletion is permanent and cannot be undone. Directories owned by an active run are protected.</span>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Provider &amp; Model Fallback Settings</h2>
     <div class="hint" style="margin-bottom:12px;">
       Model fields accept a comma-separated fallback list (e.g. <code>openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5</code>). On quota, rate-limit, or provider errors, the bridge automatically tries the next model in order.
@@ -679,6 +852,16 @@ function fmtDur(sec) {
   if (sec < 60) return sec + "s";
   if (sec < 3600) return Math.floor(sec / 60) + "m " + (sec % 60) + "s";
   return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m";
+}
+
+function fmtBytes(n) {
+  if (n == null || isNaN(n)) return "-";
+  n = Number(n);
+  if (n < 1024) return n + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + " " + units[i];
 }
 
 function setToast(msg, isErr) {
@@ -897,6 +1080,28 @@ async function refreshAll(force = false) {
       unlinkedEl.textContent = "";
     }
 
+    const to = data.tasks_overview || {};
+    document.getElementById("tasks-total").textContent = fmtBytes(to.total_bytes || 0);
+    document.getElementById("tasks-root").innerHTML =
+      `Root: <code>${escapeHtml(to.root || "")}</code> · ${to.count || 0} dir(s)`;
+    const tasksBody = document.getElementById("tasks-body");
+    const taskDirs = to.dirs || [];
+    if (!to.exists) {
+      tasksBody.innerHTML = `<tr><td colspan="4" class="col-warn">Tasks root not found: ${escapeHtml(to.root || "")}</td></tr>`;
+    } else if (!taskDirs.length) {
+      tasksBody.innerHTML = '<tr><td colspan="4" class="hint">No task directories</td></tr>';
+    } else {
+      tasksBody.innerHTML = taskDirs.map(d => {
+        const dt = d.mtime ? new Date(d.mtime * 1000).toLocaleString() : "-";
+        return `<tr>
+          <td><code>${escapeHtml(d.name)}</code></td>
+          <td>${fmtBytes(d.size_bytes)}</td>
+          <td>${dt}</td>
+          <td><button type="button" class="danger mini" onclick="deleteTask('${escapeHtml(d.name)}')">Delete</button></td>
+        </tr>`;
+      }).join("");
+    }
+
     currentSettings = data.settings || {};
     if (!formDirty) {
       for (const k of ["BRIDGE_AGENT_PROVIDER", "BRIDGE_MAX_CONCURRENT", "BRIDGE_RUN_TIMEOUT", "BRIDGE_OPENCODE_AGENT", "BRIDGE_AGY_EFFORT"]) {
@@ -992,6 +1197,41 @@ async function createBoard() {
   } catch (e) {
     statusEl.textContent = e.message;
     statusEl.className = "col-warn";
+  }
+}
+
+async function deleteTask(name) {
+  if (!confirm(`Delete task directory '${name}'? This cannot be undone.`)) return;
+  try {
+    const res = await fetch("/api/tasks/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Delete failed");
+    setToast(`Deleted ${name} (freed ${fmtBytes(data.freed_bytes || 0)})`, false);
+    await refreshAll(true);
+  } catch (e) {
+    setToast(e.message, true);
+  }
+}
+
+async function deleteAllTasks() {
+  if (!confirm("Delete ALL task directories under the tasks root? This cannot be undone.")) return;
+  try {
+    const res = await fetch("/api/tasks/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ all: true }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Delete all failed");
+    const n = (data.deleted || []).length;
+    setToast(`Deleted ${n} director${n === 1 ? "y" : "ies"} (freed ${fmtBytes(data.freed_bytes || 0)})`, false);
+    await refreshAll(true);
+  } catch (e) {
+    setToast(e.message, true);
   }
 }
 
