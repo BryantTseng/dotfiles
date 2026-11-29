@@ -21,6 +21,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -202,8 +203,20 @@ def _compose(*args: str) -> None:
     )
 
 
-def start_stack() -> None:
-    _compose("up", "-d", "--wait", "--wait-timeout", "180")
+def start_stack(timeout: float = 180) -> None:
+    _compose("up", "-d")
+    deadline = time.monotonic() + timeout
+    url = f"http://{PLANKA_HOST}:{PLANKA_PORT}/"
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                if r.status == 200:
+                    return
+        except OSError:
+            pass
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Planka did not become ready at {url} within {timeout:.0f}s")
+        time.sleep(2)
 
 
 class PlankaApi:
