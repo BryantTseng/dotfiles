@@ -8,7 +8,7 @@ Type=simple
 WorkingDirectory=%h/workspace/kanban-bridge
 EnvironmentFile=%h/.config/kanban-bridge/env
 Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=/usr/bin/uv run bridge.py
+ExecStart=/bin/sh -c 'exec uv run bridge.py'
 
 # Restart on crashes and on exit code 3 (auto-reload when bridge.py/providers change),
 # but stay stopped when explicitly stopped (clean exit 0).

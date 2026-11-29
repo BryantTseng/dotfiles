@@ -78,6 +78,10 @@ PY
 docker compose -f "$SRC_DIR/planka/docker-compose.yml" up -d
 
 # 4. Install systemd user service
+if ! command -v uv >/dev/null 2>&1; then
+  echo "uv not found on PATH. Install it (https://docs.astral.sh/uv/) or add ~/.local/bin to PATH, then re-run." >&2
+  exit 1
+fi
 cp "$SRC_DIR/kanban-bridge.service" "$SYSTEMD_USER_DIR/kanban-bridge.service"
 systemctl --user daemon-reload
 systemctl --user enable kanban-bridge.service
