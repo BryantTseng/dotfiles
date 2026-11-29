@@ -332,6 +332,33 @@ class PlankaBoard(BoardProvider):
             )
         return out
 
+    def create_board(self, name: str, columns: list[str]) -> dict[str, Any]:
+        projects = (self._api("GET", "/projects") or {}).get("items") or []
+        if not projects:
+            raise RuntimeError("no Planka project exists to create the board in")
+        project_id = str(projects[0]["id"])
+        created = self._api(
+            "POST",
+            f"/projects/{project_id}/boards",
+            {"name": name, "position": 65536},
+        )
+        bid = str((created or {}).get("item", {}).get("id") or "")
+        if not bid:
+            raise RuntimeError(f"Planka did not return an id for board {name!r}")
+        for i, col in enumerate(columns, start=1):
+            self._api(
+                "POST",
+                f"/boards/{bid}/lists",
+                {"type": "active", "name": col, "position": i * 65536},
+            )
+        return {
+            "id": bid,
+            "name": name,
+            "url": f"{self.base_url}/boards/{bid}",
+            "columns": list(columns),
+            "card_count": 0,
+        }
+
     def get_task(self, task_id: str) -> Task:
         data = self._api("GET", f"/cards/{task_id}") or {}
         card = data["item"]

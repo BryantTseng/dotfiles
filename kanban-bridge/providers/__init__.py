@@ -466,6 +466,10 @@ class BoardProvider(ABC):
         """Return metadata dicts for all boards (`id`, `name`, `url`, `columns`, `card_count`)."""
         return []
 
+    def create_board(self, name: str, columns: list[str]) -> dict[str, Any]:
+        """Create a board with the given ordered active lists and return its metadata."""
+        raise NotImplementedError(f"{self.name} does not support creating boards")
+
     @abstractmethod
     def get_task(self, task_id: str) -> Task:
         """Fetch a single task/card by ID."""
