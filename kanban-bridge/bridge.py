@@ -84,6 +84,7 @@ BOARD_NAME = ENV.get("BRIDGE_BOARD_PROVIDER", "planka")
 AGENT_NAME = ENV.get("BRIDGE_AGENT_PROVIDER", "agy")
 SECRET = ENV["WEBHOOK_SECRET"]
 PORT = int(ENV.get("BRIDGE_PORT", "8787"))
+BIND = ENV.get("BRIDGE_BIND", "127.0.0.1")
 
 TASKS_ROOT = Path(ENV.get("BRIDGE_TASKS_ROOT", "~/workspace/kanban-tasks")).expanduser()
 STATE_ROOT = Path(ENV.get("BRIDGE_STATE_ROOT", "~/.local/share/kanban-bridge")).expanduser()
@@ -2981,12 +2982,13 @@ def main() -> None:
         proxy = ThreadingHTTPServer(("0.0.0.0", PROXY_PORT), ProxyHandler)
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = ThreadingHTTPServer((BIND, PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=reconcile_loop, daemon=True).start()
 
     log.info(
-        "listening on :%s | board=%s | agent=%s | trigger=%s | max_concurrent=%s | timeout=%ss | repos=%s",
+        "listening on %s:%s | board=%s | agent=%s | trigger=%s | max_concurrent=%s | timeout=%ss | repos=%s",
+        BIND,
         PORT,
         BOARD.name,
         AGENT.name,
