@@ -7,6 +7,7 @@ A self-hosted **Planka v2** kanban board bridged to headless **`agy --sandbox`**
 ## Architecture & Workflow
 
 - **Live Board UI:** Self-hosted Planka v2 at `BRIDGE_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
+- **Console Task Monitoring:** The console (`/`) lists the tasks root (`BRIDGE_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
 - **Trigger:** Applying the configured trigger label (`BRIDGE_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
 - **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
 - **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.

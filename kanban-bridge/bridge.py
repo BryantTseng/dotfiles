@@ -70,12 +70,16 @@ from report_ui import (
 )
 from ui import (
     DASHBOARD_HTML,
+    delete_all_task_dirs,
+    delete_task_dir,
     get_pricing_overview,
     list_agy_models,
     list_pricing_models,
     list_recent_logs,
+    list_task_dirs,
     read_editable_settings,
     read_log_tail,
+    task_dir_conflicts_active,
     update_env_file,
 )
 
@@ -2661,6 +2665,24 @@ def boards_overview(force: bool = False) -> dict:
     return result
 
 
+_TASKS_CACHE_LOCK = threading.Lock()
+_TASKS_CACHE: dict = {"ts": 0.0, "data": None}
+
+
+def tasks_overview(force: bool = False) -> dict:
+    """Return tasks-root directory sizes for the dashboard (cached 15s)."""
+    now = time.time()
+    with _TASKS_CACHE_LOCK:
+        if not force and _TASKS_CACHE["data"] is not None and (now - _TASKS_CACHE["ts"]) < 15.0:
+            return _TASKS_CACHE["data"]
+
+    result = list_task_dirs(TASKS_ROOT)
+    with _TASKS_CACHE_LOCK:
+        _TASKS_CACHE["ts"] = now
+        _TASKS_CACHE["data"] = result
+    return result
+
+
 BOARD_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
@@ -2903,6 +2925,7 @@ class Handler(BaseHTTPRequestHandler):
                     "active_jobs": active_jobs(),
                     "repos": sorted(discover_repos()),
                     "boards_overview": boards_overview(force=force_boards),
+                    "tasks_overview": tasks_overview(force=force_boards),
                     "planka_url": ENV.get("PLANKA_URL", "http://localhost:8787/board"),
                     "env_path": str(ENV_FILE_PATH),
                     "settings": settings,
@@ -2989,6 +3012,46 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": True, "message": msg})
             except Exception as e:
                 return self._send_json(400, {"error": str(e)})
+        if path == "/api/tasks/delete":
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON body"})
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+            active = active_jobs()
+            try:
+                if data.get("all") is True:
+                    if active:
+                        ids = ", ".join(sorted(active))
+                        return self._send_json(
+                            409,
+                            {"error": f"Refusing to delete all task dirs while {len(active)} run(s) are active: {ids}"},
+                        )
+                    result = delete_all_task_dirs(TASKS_ROOT)
+                else:
+                    name = str(data.get("name") or "").strip()
+                    if task_dir_conflicts_active(name, active):
+                        return self._send_json(
+                            409,
+                            {"error": f"Refusing to delete {name!r}: this task directory is owned by an active run"},
+                        )
+                    result = delete_task_dir(TASKS_ROOT, name)
+                with _TASKS_CACHE_LOCK:
+                    _TASKS_CACHE["data"] = None
+                return self._send_json(
+                    200, {"ok": True, **result, "tasks_overview": tasks_overview(force=True)}
+                )
+            except FileNotFoundError as e:
+                return self._send_json(404, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except OSError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("delete task dir failed")
+                return self._send_json(500, {"error": str(e)})
         body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
         headers_lower = {k.lower(): v for k, v in self.headers.items()}
         try:
