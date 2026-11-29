@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent bootstrap for kanban-bridge from this dotfiles directory:
 #   1. Links ~/workspace/kanban-bridge -> this directory (unless already present)
-#   2. Creates ~/.config/kanban-bridge/ (700) with generated planka.env & env (600)
+#   2. Creates planka/.env (per-machine host) and ~/.config/kanban-bridge/ (700) with generated planka.env & env (600)
 #   3. Starts Planka v2 + PostgreSQL via Docker Compose
 #   4. Installs & enables ~/.config/systemd/user/kanban-bridge.service
 #   5. Links the dual-compatible skill into ~/.agents & ~/.claude if workspace exists
@@ -26,12 +26,23 @@ else
   echo "Note: $WORKSPACE_LINK exists and is not a symlink; leaving it as-is."
 fi
 
-# 2. Generate secret env files if missing (never overwrites existing secrets)
-python3 - <<'PY'
+# 2a. Per-machine Planka host settings (never overwrites)
+if [ ! -e "$SRC_DIR/planka/.env" ]; then
+  cp "$SRC_DIR/planka/.env.example" "$SRC_DIR/planka/.env"
+  echo "Created $SRC_DIR/planka/.env (set KANBAN_HOST / KANBAN_BIND for this machine)"
+fi
+
+# 2b. Generate secret env files if missing (never overwrites existing secrets)
+python3 - "$SRC_DIR/planka/.env" <<'PY'
 import secrets
+import sys
 from pathlib import Path
 
 cfg = Path.home() / ".config/kanban-bridge"
+host = "localhost"
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if line.startswith("KANBAN_HOST="):
+        host = line.split("=", 1)[1].strip()
 
 planka_env = cfg / "planka.env"
 if not planka_env.exists():
@@ -55,8 +66,9 @@ if not env_file.exists():
         "BRIDGE_AGENT_PROVIDER=agy\n"
         "BRIDGE_TRIGGER_LABEL=agy\n"
         "BOT_USERNAME=agy\n"
-        "PLANKA_URL=http://localhost:3000\n"
+        f"PLANKA_URL=http://{host}:3000\n"
         "PLANKA_WEBHOOK_URL=http://127.0.0.1:8787/planka\n"
+        f"BRIDGE_APPROVAL_BASE=http://{host}:8787\n"
     )
     env_file.chmod(0o600)
     print("Created", env_file)

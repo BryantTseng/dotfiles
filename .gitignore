@@ -3,3 +3,4 @@
 *.pyc
 kanban-bridge/repos/
 kanban-bridge/agent/ca-bundle.pem
+kanban-bridge/planka/.env
