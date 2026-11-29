@@ -176,6 +176,9 @@ class OpenCodeAgent(AgentProvider):
         self.worker_model = worker_models[0] if worker_models else None
         self.base_env = base_env
 
+    def executables(self) -> list[str]:
+        return [self.opencode_bin]
+
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "OpenCodeAgent":
         # Strip bridge-only secrets so agent subprocesses never inherit them,

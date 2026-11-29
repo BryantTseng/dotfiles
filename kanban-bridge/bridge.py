@@ -45,6 +45,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from providers import find_missing_executables
 from planka_stack import PLANKA_HOST, PLANKA_PORT, bring_up as bring_up_planka, is_planka_path, upstream_target
 from providers import (
     AgentProvider,
@@ -3139,6 +3140,16 @@ def main() -> None:
     REPOS_ROOT.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
+    AGENT = load_agent_provider(AGENT_NAME, ENV)
+    required = AGENT.executables()
+    if BOARD_NAME == "planka":
+        required.append(ENV.get("BRIDGE_CONTAINER_CLI") or "docker")
+    for exe in find_missing_executables(required):
+        log.error(
+            "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/kanban-bridge/env)",
+            exe,
+        )
+
     if BOARD_NAME == "planka":
         try:
             ENV.update(bring_up_planka(ENV_FILE_PATH))
@@ -3147,7 +3158,6 @@ def main() -> None:
             raise SystemExit(1)
 
     BOARD = load_board_provider(BOARD_NAME, ENV)
-    AGENT = load_agent_provider(AGENT_NAME, ENV)
 
     proxy = None
     if AGENT.needs_auth_proxy:

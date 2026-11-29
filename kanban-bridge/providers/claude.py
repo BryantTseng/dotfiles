@@ -193,6 +193,9 @@ class ClaudeAgent(AgentProvider):
             k: v for k, v in (base_env or os.environ).items() if k not in BRIDGE_SECRET_KEYS
         }
 
+    def executables(self) -> list[str]:
+        return [self.claude_bin] + (["docker"] if self.mode == "docker" else [])
+
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "ClaudeAgent":
         claude_bin = (

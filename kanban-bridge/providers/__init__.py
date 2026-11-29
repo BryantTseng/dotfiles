@@ -20,6 +20,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import threading
 import time
@@ -586,6 +587,10 @@ class AgentProvider(ABC):
     name: str = "base"
     needs_auth_proxy: bool = False
 
+    def executables(self) -> list[str]:
+        """Command names or absolute paths this provider runs and needs at startup."""
+        return []
+
     @abstractmethod
     def run_task(
         self,
@@ -650,6 +655,18 @@ def load_board_provider(name: str, env: dict[str, str]) -> BoardProvider:
 
         return PlankaBoard.from_env(env)
     raise ValueError(f"Unknown board provider {name!r}. Supported: planka")
+
+
+def find_missing_executables(names: list[str]) -> list[str]:
+    missing = []
+    for name in names:
+        if os.sep in name:
+            found = os.path.isfile(name) and os.access(name, os.X_OK)
+        else:
+            found = shutil.which(name) is not None
+        if not found:
+            missing.append(name)
+    return missing
 
 
 def load_agent_provider(name: str, env: dict[str, str]) -> AgentProvider:
