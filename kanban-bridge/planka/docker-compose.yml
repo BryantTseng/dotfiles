@@ -23,9 +23,9 @@ services:
     env_file:
       - ~/.config/kanban-bridge/planka.env
     environment:
-      HOST: "127.0.0.1"
+      HOST: "${KANBAN_BIND:-127.0.0.1}"
       PORT: "3000"
-      BASE_URL: "http://localhost:3000"
+      BASE_URL: "http://${KANBAN_HOST:-localhost}:3000"
       TRUST_PROXY: "false"
       SWAGGER_EXPOSED: "true"
       OUTGOING_BLOCKED_HOSTS: ""
