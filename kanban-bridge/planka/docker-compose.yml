@@ -5,10 +5,10 @@ services:
     image: postgres:16-alpine
     container_name: planka-postgres
     restart: unless-stopped
-    # Host networking (postgres listens on 127.0.0.1:5433) avoids port publishing,
-    # which needs iptables on rootless nerdctl.
+    # Host networking avoids port publishing, which needs iptables on rootless nerdctl.
+    # The official image listens on all addresses, so restrict it to loopback.
     network_mode: host
-    command: ["postgres", "-p", "5433"]
+    command: ["postgres", "-p", "5433", "-c", "listen_addresses=127.0.0.1"]
     env_file:
       - ~/.config/kanban-bridge/planka.env
     volumes:
