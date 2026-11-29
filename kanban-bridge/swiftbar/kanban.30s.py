@@ -76,7 +76,7 @@ def sanitize_title(s: str) -> str:
 
 def main() -> None:
     env = load_env()
-    base_url = env.get("PLANKA_URL", "http://localhost:3000").rstrip("/")
+    base_url = env.get("PLANKA_URL", "http://localhost:8787/board").rstrip("/")
     api_key = env.get("PLANKA_API_KEY", "")
     trigger = env.get("BRIDGE_TRIGGER_LABEL", "agy")
     port = int(env.get("BRIDGE_PORT", "8787"))

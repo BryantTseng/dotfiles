@@ -6,7 +6,7 @@ A self-hosted **Planka v2** kanban board bridged to headless **`agy --sandbox`**
 
 ## Architecture & Workflow
 
-- **Live Board UI:** Self-hosted Planka v2 (`http://localhost:3000`) backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
+- **Live Board UI:** Self-hosted Planka v2 at `BRIDGE_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
 - **Trigger:** Applying the configured trigger label (`BRIDGE_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
 - **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
 - **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.
@@ -58,9 +58,9 @@ kanban-bridge/
 │   └── Dockerfile            # Isolated container image for Claude Code (`kanban-agent:latest`, optional `ca-bundle.pem`)
 ├── swiftbar/
 │   └── kanban.30s.py         # Optional macOS SwiftBar menu-bar status & quick-jump plugin
+├── planka_stack.py           # Single source of Planka config; starts Planka & provisions board, bot, lists, labels
 ├── planka/
-│   ├── docker-compose.yml    # Planka v2 + PostgreSQL 16 (localhost-only, --net=host)
-│   └── setup-planka.sh       # Interactive one-time setup (API keys, bot user, board & lists)
+│   └── docker-compose.yml    # Planka v2 + PostgreSQL 16 (127.0.0.1 only, --net=host)
 ├── tests/
 │   └── test_providers.py     # Fast isolated unit tests for providers and auth proxy
 ├── kanban-bridge.service     # systemd user service unit
@@ -90,29 +90,30 @@ systemctl --user daemon-reload
 systemctl --user restart docker.service
 ```
 
-### Step 2 — Bootstrap Config, Planka Stack, and Systemd Service
+### Step 2 — Bootstrap (one config file)
 ```bash
 ~/workspace/dotfiles/kanban-bridge/install.sh
 ```
-This links `~/workspace/kanban-bridge`, creates `~/.config/kanban-bridge/{env,planka.env}` (`chmod 600` in a `700` dir), starts `planka` + `planka-postgres`, installs `kanban-bridge.service`, and links the dual-compatible skill.
+This links `~/workspace/kanban-bridge`, creates `~/.config/kanban-bridge/env` from `env.example` (`chmod 600` in a `700` dir), generates the secrets, and installs `kanban-bridge.service`. Re-running it never overwrites existing values.
 
-### Step 3 — Create Planka Admin User & Provision Board
-```bash
-# 1. Create your Planka admin account interactively
-docker exec -it planka npm run db:create-admin-user
+### Step 3 — Configure
+Edit **`~/.config/kanban-bridge/env`**. It is the only file you edit:
+- `BRIDGE_PUBLIC_URL` — the address you open in a browser (default `http://localhost:8787`). The console is served at `/` and Planka at `/board` on this host and port, so `PLANKA_URL` (`…/board`) is derived from it.
+- `PLANKA_ADMIN_EMAIL` / `PLANKA_ADMIN_PASSWORD` — the Planka admin, created on first database init. Leave empty if Planka already exists.
+- `PLANKA_BOARD_NAME`, `BOT_USERNAME`, `BRIDGE_TRIGGER_LABEL` — board, bot, and trigger label.
 
-# 2. Mint API keys, create 'agy' bot user, 'Agy' board, 7 lists, and 'agy' label
-~/workspace/kanban-bridge/planka/setup-planka.sh
-```
+Planka itself listens only on `127.0.0.1:3000`. The bridge proxies `/board` (HTTP and WebSockets) to it, so you never need a second port.
 
-### Step 4 — Start & Verify the Bridge
+### Step 4 — Start the Bridge (starts & provisions Planka)
 ```bash
 systemctl --user start kanban-bridge.service
 systemctl --user status kanban-bridge.service
 curl -sf http://127.0.0.1:8787/health
-lsof -iTCP:8787 -sTCP:LISTEN
 ```
-Open **http://localhost:3000**, open the **Agy** board, create a card in **To-Do**, and attach the **`agy`** label.
+On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into the env file. To run only the Planka step: `python3 ~/workspace/kanban-bridge/planka_stack.py up`.
+
+
+Open **`$BRIDGE_PUBLIC_URL/board`** (default **http://localhost:8787/board**), open the board, create a card in **To-Do**, and attach the trigger label (`BRIDGE_TRIGGER_LABEL`).
 
 ---
 
@@ -163,7 +164,7 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
    BRIDGE_AGENT_PROVIDER=claude
    BRIDGE_CLAUDE_MODE=docker
    CLAUDE_OAUTH_TOKEN=<token-from-claude-setup-token>
-   # Optional: rename trigger/bot from agy -> claude (run setup-planka.sh with BOT_USERNAME=claude)
+   # Optional: rename trigger/bot from agy -> claude (set BOT_USERNAME and BRIDGE_TRIGGER_LABEL, then restart)
    # BRIDGE_TRIGGER_LABEL=claude
    # BOT_USERNAME=claude
    # On Linux rootless Docker so container-created files stay owned by your host UID:
