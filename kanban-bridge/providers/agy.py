@@ -113,6 +113,9 @@ class AgyAgent(AgentProvider):
             k: v for k, v in (base_env or os.environ).items() if k not in BRIDGE_SECRET_KEYS
         }
 
+    def executables(self) -> list[str]:
+        return [self.agy_bin]
+
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "AgyAgent":
         agy_bin = env.get("AGY_BIN") or shutil.which("agy") or "/usr/bin/agy"
