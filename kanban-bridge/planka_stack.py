@@ -194,17 +194,14 @@ def ensure_config(
     return env
 
 
-def _compose(*args: str) -> None:
-    if not shutil.which("docker"):
-        raise RuntimeError("docker is not on PATH; Planka needs Docker Compose")
-    subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), *args],
-        check=True,
-    )
+def _compose(cli: str, *args: str) -> None:
+    if not shutil.which(cli):
+        raise RuntimeError(f"{cli!r} is not on PATH; Planka needs a compose-capable container CLI")
+    subprocess.run([cli, "compose", "-f", str(COMPOSE_FILE), *args], check=True)
 
 
-def start_stack(timeout: float = 180) -> None:
-    _compose("up", "-d")
+def start_stack(cli: str = "docker", timeout: float = 180) -> None:
+    _compose(cli, "up", "-d")
     deadline = time.monotonic() + timeout
     url = f"http://{PLANKA_HOST}:{PLANKA_PORT}/"
     while True:
@@ -361,7 +358,7 @@ def provision(env: dict[str, str]) -> dict[str, str]:
 def bring_up(env_path: Path = ENV_PATH) -> dict[str, str]:
     """Used by the bridge on startup and by `up`. Returns the full env after provisioning."""
     env = ensure_config(env_path)
-    start_stack()
+    start_stack(env.get("BRIDGE_CONTAINER_CLI") or "docker")
     keys = provision(env)
     set_env(env_path, keys)
     env.update(keys)

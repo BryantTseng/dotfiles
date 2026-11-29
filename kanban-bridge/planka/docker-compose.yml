@@ -5,8 +5,10 @@ services:
     image: postgres:16-alpine
     container_name: planka-postgres
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:5433:5432"
+    # Host networking (postgres listens on 127.0.0.1:5433) avoids port publishing,
+    # which needs iptables on rootless nerdctl.
+    network_mode: host
+    command: ["postgres", "-p", "5433"]
     env_file:
       - ~/.config/kanban-bridge/planka.env
     volumes:

@@ -87,6 +87,20 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertIn('DEFAULT_ADMIN_PASSWORD="pa ss#1"', text)
 
 
+class StartStackTests(unittest.TestCase):
+    def test_uses_configured_container_cli(self):
+        from unittest import mock
+
+        with mock.patch.object(planka_stack.shutil, "which", return_value="/usr/local/bin/nerdctl"), \
+                mock.patch.object(planka_stack.subprocess, "run") as run, \
+                mock.patch.object(planka_stack.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.status = 200
+            planka_stack.start_stack("nerdctl")
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ["nerdctl", "compose"])
+        self.assertIn("up", argv)
+
+
 class PathTests(unittest.TestCase):
     def test_upstream_target_strips_prefix_and_keeps_query(self):
         self.assertEqual(planka_stack.upstream_target("/board/api/users/me?x=1"), "/api/users/me?x=1")
