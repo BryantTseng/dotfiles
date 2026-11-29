@@ -3022,7 +3022,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": "Expected JSON object"})
             active = active_jobs()
             try:
-                if data.get("all"):
+                if data.get("all") is True:
                     if active:
                         ids = ", ".join(sorted(active))
                         return self._send_json(
@@ -3046,6 +3046,8 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError as e:
                 return self._send_json(404, {"error": str(e)})
             except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except OSError as e:
                 return self._send_json(400, {"error": str(e)})
             except Exception as e:
                 log.exception("delete task dir failed")

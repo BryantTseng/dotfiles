@@ -317,7 +317,7 @@ def list_recent_logs(logs_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
     return out
 
 
-_TASK_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_TASK_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -347,8 +347,12 @@ def _dir_size_bytes(path: Path) -> int:
 def list_task_dirs(tasks_root: Path) -> dict[str, Any]:
     """Return the tasks root path (str), existence, total size, and per-child-dir sizes/mtimes."""
     root = tasks_root.expanduser()
+    try:
+        root_display = str(root.resolve())
+    except OSError:
+        root_display = str(root)
     result: dict[str, Any] = {
-        "root": str(root),
+        "root": root_display,
         "exists": False,
         "total_bytes": 0,
         "count": 0,
@@ -390,20 +394,36 @@ def list_task_dirs(tasks_root: Path) -> dict[str, Any]:
     return result
 
 
-def _prune_git_worktree(target: Path) -> None:
-    """Best-effort `git worktree prune` when `target` is a git worktree; never raises."""
+def _git_worktree_mainrepo(target: Path) -> Path | None:
+    """Return the main repo root for a git-worktree dir, or None; never raises.
+
+    A linked worktree stores ``gitdir: <mainrepo>/.git/worktrees/<name>`` in its
+    ``.git`` file, so the main repo is three parents above ``gitdir``.
+    """
     try:
         git_file = target / ".git"
         if not git_file.is_file():
-            return
+            return None
         content = git_file.read_text(encoding="utf-8", errors="replace").strip()
         if not content.startswith("gitdir:"):
-            return
+            return None
         gitdir = Path(content.split(":", 1)[1].strip())
         if not gitdir.is_absolute():
             gitdir = (target / gitdir).resolve()
-        # gitdir is <mainrepo>/.git/worktrees/<name>, so the main repo is 3 parents up.
-        mainrepo = gitdir.parent.parent.parent
+        if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
+            return None
+        return gitdir.parent.parent.parent
+    except Exception:
+        return None
+
+
+def _prune_git_worktree(mainrepo: Path) -> None:
+    """Best-effort `git worktree prune` for a main repo; never raises.
+
+    Must run AFTER the worktree directory has been removed so prune can drop the
+    now-dangling registration.
+    """
+    try:
         subprocess.run(
             ["git", "-C", str(mainrepo), "worktree", "prune"],
             capture_output=True,
@@ -413,6 +433,17 @@ def _prune_git_worktree(target: Path) -> None:
         )
     except Exception:
         pass
+
+
+def _remove_child_dir(root: Path, name: str) -> dict[str, Any]:
+    """Delete an already-validated immediate child dir; capture mainrepo, rmtree, then prune."""
+    target = (root / name).resolve()
+    freed = _dir_size_bytes(target)
+    mainrepo = _git_worktree_mainrepo(target)
+    shutil.rmtree(target)
+    if mainrepo is not None:
+        _prune_git_worktree(mainrepo)
+    return {"deleted": name, "path": str(target), "freed_bytes": freed}
 
 
 def delete_task_dir(tasks_root: Path, name: str) -> dict[str, Any]:
@@ -426,15 +457,16 @@ def delete_task_dir(tasks_root: Path, name: str) -> dict[str, Any]:
         raise ValueError("Invalid task directory path")
     if not target.is_dir():
         raise FileNotFoundError(f"Task directory not found: {raw}")
-    freed = _dir_size_bytes(target)
-    _prune_git_worktree(target)
-    shutil.rmtree(target)
-    return {"deleted": raw, "path": str(target), "freed_bytes": freed}
+    return _remove_child_dir(root, raw)
 
 
 def delete_all_task_dirs(tasks_root: Path) -> dict[str, Any]:
     """Delete every immediate subdirectory under the tasks root (never the root itself)."""
     root = tasks_root.expanduser()
+    try:
+        root = root.resolve()
+    except OSError:
+        pass
     deleted: list[str] = []
     failed: list[dict[str, str]] = []
     freed = 0
@@ -451,7 +483,7 @@ def delete_all_task_dirs(tasks_root: Path) -> dict[str, Any]:
         except OSError:
             continue
         try:
-            res = delete_task_dir(root, child.name)
+            res = _remove_child_dir(root, child.name)
             deleted.append(str(res["deleted"]))
             freed += int(res.get("freed_bytes") or 0)
         except Exception as e:
@@ -787,6 +819,7 @@ let formDirty = false;
 let orModels = [];
 let agyModels = [];
 let currentSettings = {};
+let currentTaskDirs = [];
 
 const MODEL_FIELDS = [
   "BRIDGE_OPENCODE_MODEL",
@@ -1086,18 +1119,19 @@ async function refreshAll(force = false) {
       `Root: <code>${escapeHtml(to.root || "")}</code> · ${to.count || 0} dir(s)`;
     const tasksBody = document.getElementById("tasks-body");
     const taskDirs = to.dirs || [];
+    currentTaskDirs = taskDirs;
     if (!to.exists) {
       tasksBody.innerHTML = `<tr><td colspan="4" class="col-warn">Tasks root not found: ${escapeHtml(to.root || "")}</td></tr>`;
     } else if (!taskDirs.length) {
       tasksBody.innerHTML = '<tr><td colspan="4" class="hint">No task directories</td></tr>';
     } else {
-      tasksBody.innerHTML = taskDirs.map(d => {
+      tasksBody.innerHTML = taskDirs.map((d, idx) => {
         const dt = d.mtime ? new Date(d.mtime * 1000).toLocaleString() : "-";
         return `<tr>
           <td><code>${escapeHtml(d.name)}</code></td>
           <td>${fmtBytes(d.size_bytes)}</td>
           <td>${dt}</td>
-          <td><button type="button" class="danger mini" onclick="deleteTask('${escapeHtml(d.name)}')">Delete</button></td>
+          <td><button type="button" class="danger mini" onclick="deleteTaskByIndex(${idx})">Delete</button></td>
         </tr>`;
       }).join("");
     }
@@ -1200,6 +1234,11 @@ async function createBoard() {
   }
 }
 
+function deleteTaskByIndex(i) {
+  const d = currentTaskDirs[i];
+  if (d) deleteTask(d.name);
+}
+
 async function deleteTask(name) {
   if (!confirm(`Delete task directory '${name}'? This cannot be undone.`)) return;
   try {
@@ -1228,7 +1267,12 @@ async function deleteAllTasks() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Delete all failed");
     const n = (data.deleted || []).length;
-    setToast(`Deleted ${n} director${n === 1 ? "y" : "ies"} (freed ${fmtBytes(data.freed_bytes || 0)})`, false);
+    const nFailed = (data.failed || []).length;
+    setToast(
+      `Deleted ${n} director${n === 1 ? "y" : "ies"} (freed ${fmtBytes(data.freed_bytes || 0)})` +
+      (nFailed ? ` (${nFailed} failed)` : ""),
+      nFailed > 0,
+    );
     await refreshAll(true);
   } catch (e) {
     setToast(e.message, true);
