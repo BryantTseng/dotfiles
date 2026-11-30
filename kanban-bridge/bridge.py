@@ -57,6 +57,7 @@ from providers import (
     load_agent_provider,
     load_board_provider,
 )
+from tools import describe_access_tools, load_access_tools
 from report_ui import (
     ensure_balanced_fences,
     extract_questions,
@@ -230,10 +231,6 @@ BUCKET_FLAGGED = "flagged"
 PROXY_PORT = int(ENV.get("BRIDGE_PROXY_PORT", "8788"))
 CLAUDE_OAUTH_TOKEN = ENV.get("CLAUDE_OAUTH_TOKEN")
 UPSTREAM = "api.anthropic.com"
-
-# Profile tool `ap` (usually a shell function wrapping ~/.cargo/bin/ap)
-AP = ENV.get("AP_BIN") or shutil.which("ap") or str(Path("~/.cargo/bin/ap").expanduser())
-HAVE_AP = Path(AP).exists() or bool(shutil.which(AP))
 
 # Global cap on simultaneous agent processes (task runs and audits).
 RUN_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT)
@@ -705,7 +702,7 @@ def system_prompt(
     orchestrator: bool = False,
 ) -> str:
     view_cwd = agent_cwd or cwd
-    profiles = ", ".join(readonly_aws_profiles()) or "(none found)"
+    tools = load_access_tools(ENV)
     parts = [
         f"You are working on kanban card #{task.id} through a headless bridge. "
         "The user talks to you ONLY through card comments: your final message is posted as a "
@@ -745,9 +742,8 @@ def system_prompt(
             "NEVER commit to or push directly to `main` or `master`.\n"
             "- You may use rootless Docker for ephemeral integration test containers (e.g. Postgres), "
             "but you MUST stop and remove any ephemeral test containers before finishing.\n"
-            "- When ready to push or open a PR with `gh pr create`: if `gh` is not yet granted below, "
-            "finish your local commits and tests first, summarize results, and request `ACCESS_REQUEST: gh`.\n"
-            "- In your final implementation comment, include a crisp summary with: **Branch**, "
+            + "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint)
+            + "- In your final implementation comment, include a crisp summary with: **Branch**, "
             "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**."
         )
     else:
@@ -797,15 +793,20 @@ def system_prompt(
             "and draft the spec/Q&A without editing production code."
         )
 
-    parts.append(
-        f"Access currently granted for this run: {', '.join(granted) or 'none'}.\n"
-        "If you need access you don't have, explain why in your message and add a line\n"
-        "ACCESS_REQUEST: <comma-separated items>\n"
-        "before the status line. Items: gh (GitHub CLI as the user), azure (Azure CLI as the "
-        f"user), aws:<profile> (read-only; profiles: {profiles}), aws-elevated:<profile> "
-        "(write access, one run only; ask only when really needed). The user approves in a "
-        "comment and the next run gets the credentials as environment variables / CLI config."
-    )
+    if tools:
+        access_text = (
+            "If you need access you don't have, explain why in your message and add a line\n"
+            "ACCESS_REQUEST: <comma-separated items>\n"
+            "before the status line. Items: " + ", ".join(t.describe() for t in tools.values()) + ". "
+            "The user approves in a comment and the next run gets the credentials as environment "
+            "variables / CLI config."
+        )
+    else:
+        access_text = (
+            "No external access tools are enabled on this machine. If you need external access, "
+            "explain why in your message instead of requesting it."
+        )
+    parts.append(f"Access currently granted for this run: {', '.join(granted) or 'none'}.\n" + access_text)
 
     parts.append(
         "To populate or update the card's native Task List (checklist), you may include one or more "
@@ -1060,44 +1061,17 @@ ACCESS_REQUEST_HEAD = "🔐 Access requested:"
 APPROVE_RE = re.compile(r"^\s*(approve|deny)\b(.*)$", re.I | re.S)
 
 
-def readonly_aws_profiles() -> list[str]:
-    if not HAVE_AP:
-        return [
-            p.strip()
-            for p in os.environ.get("BRIDGE_AWS_READONLY_PROFILES", "").split(",")
-            if p.strip()
-        ]
-    try:
-        out = subprocess.run(
-            [AP, "list", "--readonly"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            stdin=subprocess.DEVNULL,
-        ).stdout
-    except Exception:
-        return []
-    return re.findall(r"^\s*READONLY\s+(?:PROD\s+)?(\S+)", out, re.M)
-
-
-def aws_cmd(profile: str, elevated: bool, *args: str) -> list[str]:
-    if HAVE_AP:
-        return [AP, "exec", profile] + (["--elevated"] if elevated else []) + ["--", "aws", *args]
-    return ["aws", "--profile", profile, *args]
-
-
 def normalize_access_item(item: str) -> tuple[str | None, str | None]:
     item = item.strip().strip("`").lower()
-    if item in ("gh", "azure"):
-        return item, None
-    kind, _, profile = item.partition(":")
-    if kind == "aws" and profile:
-        if profile not in readonly_aws_profiles():
-            return None, f"`{item}`: not a READONLY profile (use `aws-elevated:{profile}` for write access)"
-        return item, None
-    if kind == "aws-elevated" and profile:
-        return item, None
-    return None, f"`{item}`: unknown access type"
+    kind, sep, variant = item.partition(":")
+    tool = load_access_tools(ENV).get(kind)
+    if tool is None:
+        return None, f"`{item}`: unknown or disabled access type"
+    if sep and not variant:
+        return None, f"`{item}`: needs a profile, e.g. `{kind}:<profile>`"
+    if err := tool.validate(variant):
+        return None, f"`{item}`: {err}"
+    return item, None
 
 
 def granted_access(task: Task) -> list[str]:
@@ -1610,50 +1584,14 @@ def credentials_for(items: list[str], tmpdir: str) -> tuple[dict[str, str], list
     """Turn granted access items into env vars for the run. Returns (env, errors)."""
     env: dict[str, str] = {}
     errors: list[str] = []
+    tools = load_access_tools(ENV)
     for item in items:
+        kind, _, variant = item.partition(":")
         try:
-            if item == "gh":
-                env["GH_TOKEN"] = subprocess.run(
-                    ["gh", "auth", "token"],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    check=True,
-                ).stdout.strip()
-            elif item == "azure":
-                dst = Path(tmpdir) / "azure"
-                shutil.copytree(
-                    Path("~/.azure").expanduser(),
-                    dst,
-                    ignore=shutil.ignore_patterns("logs", "commands", "telemetry*"),
-                )
-                env["AZURE_CONFIG_DIR"] = str(dst)
-            elif item.startswith(("aws:", "aws-elevated:")):
-                kind, profile = item.split(":", 1)
-                if kind == "aws" and profile not in readonly_aws_profiles():
-                    raise RuntimeError("no longer a READONLY profile")
-                elevated = kind == "aws-elevated"
-                out = subprocess.run(
-                    aws_cmd(profile, elevated, "configure", "export-credentials", "--format", "env-no-export"),
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=True,
-                    stdin=subprocess.DEVNULL,
-                ).stdout
-                for line in out.splitlines():
-                    k, _, v = line.partition("=")
-                    if k.startswith("AWS_") and v:
-                        env[k] = v
-                region = subprocess.run(
-                    aws_cmd(profile, elevated, "configure", "get", "region"),
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    stdin=subprocess.DEVNULL,
-                ).stdout.strip()
-                if region:
-                    env["AWS_REGION"] = env["AWS_DEFAULT_REGION"] = region
+            tool = tools.get(kind)
+            if tool is None:
+                raise RuntimeError("disabled on this machine")
+            env.update(tool.credentials(variant, tmpdir))
         except Exception as e:
             errors.append(f"`{item}`: {getattr(e, 'stderr', '') or e}".strip()[:300])
     return env, errors
@@ -2930,6 +2868,7 @@ class Handler(BaseHTTPRequestHandler):
                     "env_path": str(ENV_FILE_PATH),
                     "settings": settings,
                     "pricing": get_pricing_overview(ENV, settings),
+                    "access_tools": describe_access_tools(ENV),
                     "recent_logs": list_recent_logs(LOGS_DIR),
                 },
             )
@@ -3180,9 +3119,10 @@ def watched_sources() -> list[Path]:
     ui_py = root / "ui.py"
     if ui_py.is_file():
         files.append(ui_py)
-    providers_dir = root / "providers"
-    if providers_dir.is_dir():
-        files.extend(sorted(providers_dir.glob("*.py")))
+    for pkg in ("providers", "tools"):
+        pkg_dir = root / pkg
+        if pkg_dir.is_dir():
+            files.extend(sorted(pkg_dir.glob("*.py")))
     return files
 
 

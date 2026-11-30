@@ -6,7 +6,7 @@ description: >-
   ~/workspace/dotfiles/kanban-bridge/). Trigger whenever listing/creating/moving/
   commenting on kanban cards, checking board or bridge status, managing the
   kanban-bridge systemd service, inspecting kanban task directories, or adding
-  new board/agent providers (e.g. Trello, Linear, Claude).
+  new board, agent, or access-tool providers (e.g. Trello, Linear, Claude, kubectl).
 ---
 
 # Kanban Bridge (`~/workspace/kanban-bridge/`)
@@ -21,7 +21,7 @@ description: >-
    - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
 2. **Trigger label starts real runs:** Adding the configured trigger label (`BRIDGE_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). If workspace or mode labels are missing, the bridge posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) on the card and waits in **Need Action** before spending any agent tokens. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/kanban.py edit` preserves whichever marker exists automatically).
-4. **Never grant access or click approvals:** `access:*` labels (`access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`.
+4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools enabled by `BRIDGE_TOOLS` and available on this host are offered (see **Access Tools** below).
 5. **Never print secrets:** `~/.config/kanban-bridge/env` and `~/.config/kanban-bridge/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents.
 
 ## Operating the Board (`scripts/kanban.py`)
@@ -96,7 +96,7 @@ $KANBAN delete <card_id>
 | 4 | Doing | Actively running (30s progress updates) |
 | 5 | Pending | Finished run or passed audit — waiting for user review / close |
 | 6 | Auditing | **Manual audit trigger** — move card here for read-only audit (covers parent + spawned subagents) |
-| 7 | Done | Closed list — **user-only** (drag manually or comment `done` / `mark done`) |
+| 7 | Done | Planka **closed** list — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
 | 8 | Flagged | Auditor found problems (`audit:<flag>` labels) |
 
 ## Paths, Repo Worktrees, Service Management & Backups
@@ -120,7 +120,8 @@ $KANBAN delete <card_id>
   # macOS (standalone runner + optional SwiftBar plugin):
   ~/workspace/kanban-bridge/run.sh
   ```
-- **Editing `bridge.py` or `providers/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
+- **Editing `bridge.py`, `providers/*.py`, or `tools/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
+- **Access Tools (`tools/`):** each external CLI or credential source is one module (`tools/gh.py`, `tools/azure.py`, `tools/aws.py` for `aws` and `aws-elevated`) built on `AccessTool`. Set `BRIDGE_TOOLS=gh,aws,...` in `~/.config/kanban-bridge/env` to limit which tools this machine offers; unset = every tool whose `available()` check passes (e.g. `gh` on PATH, `~/.azure` present, AWS profiles found). Tools only control what agents may request and what credentials a run receives. They don't install anything, and the agent image (`agent/Dockerfile`) ships all of its CLIs regardless. To add a tool: create `tools/<name>.py`, register it in `_tool_classes()` in `tools/__init__.py`, and add it to `BRIDGE_TOOLS` if you restrict the list.
 - **Backup Planka DB** (local hosting only; for a remote board, run the equivalent on the host that runs Planka, or ask the user):
   ```bash
   docker exec planka-postgres pg_dump -U postgres planka | gzip > planka-$(date +%F).sql.gz
