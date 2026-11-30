@@ -69,8 +69,9 @@ from report_ui import (
     save_report,
     verify_report_sig,
 )
+from console import render as render_console
+from console.assets import resolve_static
 from ui import (
-    DASHBOARD_HTML,
     delete_all_task_dirs,
     delete_task_dir,
     get_pricing_overview,
@@ -2678,13 +2679,19 @@ HOP_BY_HOP_HEADERS = {
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send_html(self, status: int, page: str):
-        data = page.encode()
+    def _send_bytes(self, status: int, data: bytes | str, content_type: str, cache_control: str | None = None):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _send_html(self, status: int, page: str):
+        self._send_bytes(status, page, "text/html; charset=utf-8")
 
     def _access(self, method: str):
         if method == "POST":
@@ -2726,7 +2733,7 @@ class Handler(BaseHTTPRequestHandler):
             status, page = 500, access_page("Error", f"<p>{html.escape(str(e))}</p>")
         self._send_html(status, page)
 
-    def _send_json(self, status: int, data: dict):
+    def _send_json(self, status: int, data: dict | list):
         payload = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2828,8 +2835,21 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if is_planka_path(path):
             return self._proxy_planka()
+        if path.startswith("/static/"):
+            status, content_type, content = resolve_static(path)
+            return self._send_bytes(status, content, content_type, cache_control="no-cache")
         if path == "/" or path == "/ui":
-            return self._send_html(200, DASHBOARD_HTML)
+            return self._send_html(200, render_console("overview"))
+        if path == "/boards":
+            return self._send_html(200, render_console("boards"))
+        if path == "/tools":
+            return self._send_html(200, render_console("tools"))
+        if path == "/tasks":
+            return self._send_html(200, render_console("tasks"))
+        if path == "/settings":
+            return self._send_html(200, render_console("settings"))
+        if path == "/logs":
+            return self._send_html(200, render_console("logs"))
         if self.path.startswith("/access?"):
             return self._access("GET")
         if self.path.startswith("/proceed?"):
@@ -2841,8 +2861,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             return self._send_json(200, {"ok": True, "board": BOARD.name, "agent": AGENT.name})
         if path == "/api/status":
-            qs = urllib.parse.parse_qs(parsed.query)
-            force_boards = (qs.get("force") or ["0"])[0] == "1"
             settings = read_editable_settings(ENV_FILE_PATH, ENV)
             return self._send_json(
                 200,
@@ -2857,16 +2875,23 @@ class Handler(BaseHTTPRequestHandler):
                     "uptime_sec": max(0, int(time.time() - START_TIME)),
                     "active_jobs": active_jobs(),
                     "repos": sorted(discover_repos()),
-                    "boards_overview": boards_overview(force=force_boards),
-                    "tasks_overview": tasks_overview(force=force_boards),
                     "planka_url": ENV.get("PLANKA_URL", "http://localhost:8787/board"),
                     "env_path": str(ENV_FILE_PATH),
-                    "settings": settings,
                     "pricing": get_pricing_overview(ENV, settings),
-                    "access_tools": describe_access_tools(ENV),
-                    "recent_logs": list_recent_logs(LOGS_DIR),
                 },
             )
+        if path == "/api/boards":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force_boards = (qs.get("force") or ["0"])[0] == "1"
+            return self._send_json(200, boards_overview(force=force_boards))
+        if path == "/api/tasks":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force_tasks = (qs.get("force") or ["0"])[0] == "1"
+            return self._send_json(200, tasks_overview(force=force_tasks))
+        if path == "/api/tools":
+            return self._send_json(200, describe_access_tools(ENV))
+        if path == "/api/settings":
+            return self._send_json(200, read_editable_settings(ENV_FILE_PATH, ENV))
         if path == "/api/models":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0]
@@ -2884,6 +2909,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logs":
             qs = urllib.parse.parse_qs(parsed.query)
             sid = (qs.get("id") or [""])[0]
+            if not sid:
+                return self._send_json(200, {"recent_logs": list_recent_logs(LOGS_DIR)})
             try:
                 tail = int((qs.get("tail") or ["200"])[0])
             except ValueError:
@@ -3118,6 +3145,9 @@ def watched_sources() -> list[Path]:
         pkg_dir = root / pkg
         if pkg_dir.is_dir():
             files.extend(sorted(pkg_dir.glob("*.py")))
+    console_dir = root / "console"
+    if console_dir.is_dir():
+        files.extend(sorted(console_dir.rglob("*.py")))
     return files
 
 
