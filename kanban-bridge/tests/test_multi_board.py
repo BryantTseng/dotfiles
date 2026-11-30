@@ -247,6 +247,51 @@ class TestMultiBoardRouting(unittest.TestCase):
         self.assertIn("orchestrator", titles)
         self.assertNotIn("plan-first", titles)
 
+    def test_comment_reply_just_do_it_persists_label_and_drops_orchestrator(self):
+        task = Task(id="c10", title="Quick fix", project_name="clerk", labels=[Label(id="1", title="agy")])
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", fake, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            remaining = bridge.apply_intake_reply(task, ["just-do-it"])
+            self.assertEqual(remaining, [])
+            reconciled = bridge.reconcile_default_labels(task)
+            self.assertFalse(bridge.is_orchestrator(reconciled))
+            self.assertEqual(bridge.execution_mode_of(reconciled), "direct")
+        titles = {t.lower() for t in reconciled.label_titles}
+        self.assertIn("just-do-it", titles)
+        self.assertIn("direct", titles)
+        self.assertNotIn("orchestrator", titles)
+        self.assertNotIn("plan-first", titles)
+
+    def test_explicit_orchestrator_wins_over_just_do_it(self):
+        task = Task(
+            id="c11",
+            title="Conflicting labels",
+            labels=[Label(id="1", title="just-do-it"), Label(id="2", title="orchestrator")],
+        )
+        self.assertTrue(bridge.is_orchestrator(task))
+
+    def test_plan_approval_swap_to_direct(self):
+        task = Task(
+            id="c12",
+            title="Approved plan",
+            project_name="clerk",
+            labels=[Label(id="1", title="direct")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", fake, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertFalse(bridge.is_plan_first(task))
+            self.assertEqual(bridge.execution_mode_of(task), "direct")
+
 
 class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
     def test_boards_overview_maps_worktree_scratch_missing_cols_and_unlinked(self):

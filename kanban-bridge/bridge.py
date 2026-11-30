@@ -685,16 +685,13 @@ PLAN_APPROVE_RE = re.compile(
 
 
 def is_plan_first(task: Task) -> bool:
-    if BOARD.current_bucket(task) == BUCKET_PLANNING:
-        return True
-    low = {l.strip().lower() for l in task.label_titles}
-    if DIRECT_LABEL in low or JUST_DO_IT_LABEL.lower() in low:
-        return False
-    return True
+    return execution_mode_of(task) == PLAN_FIRST_LABEL
 
 
 def is_orchestrator(task: Task) -> bool:
     low = {l.strip().lower() for l in task.label_titles}
+    if ORCHESTRATOR_LABEL.lower() in low:
+        return True
     return JUST_DO_IT_LABEL.lower() not in low
 
 
@@ -1300,6 +1297,7 @@ def reconcile_default_labels(task: Task) -> Task:
     `orchestrator` on; `just-do-it` drops both and adds `direct` (+ `worktree`
     when a repo is resolvable).
     """
+    task = BOARD.get_task(task.id)
     low = {l.strip().lower() for l in task.label_titles}
     if is_orchestrator(task):
         if ORCHESTRATOR_LABEL.lower() not in low:
@@ -1361,7 +1359,6 @@ def apply_intake_selection(
     task: Task,
     repo_choice: str,
     custom_path: str,
-    ws_kind: str = WORKTREE_LABEL,
 ) -> str:
     """Apply the chosen target (repo worktree or scratch) plus default mode labels."""
     repos = discover_repos()
@@ -1451,6 +1448,7 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
     if changed:
         if just_do_it:
             chosen_ws = WORKTREE_LABEL if chosen_repo else SCRATCH_LABEL
+            BOARD.add_label(task.id, JUST_DO_IT_LABEL, LABEL_COLORS[JUST_DO_IT_LABEL])
         if chosen_ws == SCRATCH_LABEL:
             BOARD.remove_labels(
                 task,
