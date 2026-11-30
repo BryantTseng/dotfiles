@@ -4,7 +4,8 @@
 #   2. Creates ~/.config/kanban-bridge/env from env.example and fills generated secrets
 #      (planka_stack.py init; migrates the legacy planka.env / planka/.env if present)
 #   3. Installs & enables ~/.config/systemd/user/kanban-bridge.service
-#   4. Links the dual-compatible skill into ~/.agents & ~/.claude if workspace exists
+#   4. Links every shared skill (skills/shared/<skill>/SKILL.md) into ~/.agents
+#      & ~/.claude if those workspace skill dirs exist
 # Planka itself is started and provisioned by the bridge on first start.
 set -euo pipefail
 
@@ -39,13 +40,24 @@ cp "$SRC_DIR/kanban-bridge.service" "$SYSTEMD_USER_DIR/kanban-bridge.service"
 systemctl --user daemon-reload
 systemctl --user enable kanban-bridge.service
 
-# 4. Link shared skill if workspace skill dirs exist
-SKILL_SRC="$DOTFILES_DIR/skills/shared/kanban-bridge"
-if [ -d "$SKILL_SRC" ] && [ -d "${HOME}/workspace/.agents/skills" ]; then
-  ln -sfn "$SKILL_SRC" "${HOME}/workspace/.agents/skills/kanban-bridge"
+# 4. Link every shared skill (skills/shared/<skill>/ containing a SKILL.md) into
+#    the workspace skill dirs, when those dirs exist.
+if [ -d "${HOME}/workspace/.agents/skills" ]; then
+  for skill_dir in "$DOTFILES_DIR"/skills/shared/*/; do
+    skill_dir="${skill_dir%/}"
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    skill="$(basename "$skill_dir")"
+    ln -sfn "$skill_dir" "${HOME}/workspace/.agents/skills/$skill"
+    echo "Linked ${HOME}/workspace/.agents/skills/$skill -> $skill_dir"
+  done
 fi
 if [ -d "${HOME}/workspace/.claude/skills" ]; then
-  ln -sfn "../../.agents/skills/kanban-bridge" "${HOME}/workspace/.claude/skills/kanban-bridge"
+  for skill_dir in "$DOTFILES_DIR"/skills/shared/*/; do
+    skill_dir="${skill_dir%/}"
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    skill="$(basename "$skill_dir")"
+    ln -sfn "../../.agents/skills/$skill" "${HOME}/workspace/.claude/skills/$skill"
+  done
 fi
 
 echo ""
