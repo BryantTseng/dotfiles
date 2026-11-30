@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import html
 import json
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Serialize SVG/XML without ``ns0:`` prefixes so the data-URI renders as SVG.
+ET.register_namespace("", "http://www.w3.org/2000/svg")
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
 
 _QUESTIONS_HEAD_RE = re.compile(r"^\s*QUESTIONS\s*:\s*$", re.I)
@@ -210,119 +216,71 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
-# Inline-SVG sanitizing regexes (fenced ```svg / ```diagram-design blocks).
-_SVG_TOKEN_RE = re.compile(r"<svg\b[^>]*>|</svg\b[^>]*>", re.I)
-_SVG_SCRIPT_RE = re.compile(r"<script\b.*?</script\s*>", re.I | re.S)
-_SVG_FOREIGNOBJECT_RE = re.compile(r"<foreignObject\b.*?</foreignObject\s*>", re.I | re.S)
-# Event handlers: the attribute name may be preceded by whitespace, ``/`` or the
-# tag start (``<``); the negative lookbehind avoids matching ``data-onload`` etc.
-_SVG_EVENT_RE = re.compile(r"(?<![-\w])on\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
-# Attribute separator may be whitespace, ``/``, ``"`` or the tag start; the
-# lookbehind keeps ``xlink:href``/``href``/``src`` distinct from longer names.
-# ``xlink:href`` is listed first so it is matched whole rather than as ``href``.
-_SVG_URL_ATTR_RE = re.compile(r"(?<![\w-])(?:xlink:href|href|src)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
-_SVG_CSS_IMPORT_RE = re.compile(r"@import[^;]*;?", re.I)
-_SVG_CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^)'\"]*)\1\s*\)", re.I)
-
-# Fail-closed safety net: probes are entity-decoded and whitespace/control
-# stripped before scanning, so encoded schemes cannot slip past the guard.
-def _svg_is_safe(svg: str) -> bool:
-    """Return ``True`` only when ``svg`` contains no known active content."""
-    probe = re.sub(r"[\x00-\x20]+", "", html.unescape(svg)).lower()
-    if "<script" in probe:
-        return False
-    if re.search(r"on\w+\s*=", probe):
-        return False
-    if "javascript:" in probe:
-        return False
-    if "data:text/html" in probe:
-        return False
-    if "<foreignobject" in probe:
-        return False
-    if "@import" in probe:
-        return False
-    if re.search(r"url\(['\"]?(?!#)", probe):
-        return False
-    return True
+# Fenced ```svg / ```diagram-design blocks are rasterized into
+# ``data:image/svg+xml;base64,…`` URIs and rendered via ``<img>``. An SVG loaded
+# through ``<img>`` runs in secure static mode (no scripts, no external fetches)
+# and, because the block is validated as strict XML, trailing HTML / foreign
+# content cannot break out of the element the way inline SVG could.
+_MAX_DIAGRAM_BYTES = 2 * 1024 * 1024
+_SVG_LOCAL_ATTR_RE = re.compile(r"on\w+", re.I)
 
 
-def _extract_first_svg(text: str) -> str:
-    """Return only the first complete ``<svg>…</svg>`` element, else ``""``.
+def _local_name(name: str) -> str:
+    """Return the local (namespace-stripped) name of an XML tag/attribute."""
+    return name.rsplit("}", 1)[-1] if isinstance(name, str) else ""
 
-    Depth-aware so nested ``<svg>`` elements are retained while any markup that
-    trails the element's own closing tag is discarded. Fails closed (``""``)
-    when there is no opening tag or it never closes.
+
+def _harden_svg_tree(root: ET.Element) -> None:
+    """Defense-in-depth: drop event-handler and non-``#fragment`` URL attributes.
+
+    The ``<img>`` sandbox already blocks script execution; this only ensures the
+    serialized markup cannot carry an obvious active payload if it is ever
+    reused outside that context. Geometry / ``style`` / presentation attributes
+    are left intact.
     """
+    for el in root.iter():
+        for name in list(el.attrib):
+            local = _local_name(name).lower()
+            if _SVG_LOCAL_ATTR_RE.fullmatch(local):
+                del el.attrib[name]
+                continue
+            if local in ("href", "src"):
+                value = html.unescape(el.attrib[name])
+                value = re.sub(r"[\x00-\x20]+", "", value)
+                if not value.startswith("#"):
+                    del el.attrib[name]
+
+
+def _diagram_img_src(text: str) -> str | None:
+    """Return a ``data:image/svg+xml;base64,…`` src for a fenced SVG block.
+
+    The block is parsed as strict XML (not HTML), so markup trailing the
+    ``<svg>`` root, foreign-content breakout, and malformed input are all
+    rejected. Returns ``None`` when the input is too large, has no SVG element,
+    is not well-formed XML, or has a non-``svg`` root, so the caller can fall
+    back to escaped code.
+    """
+    if len(text) > _MAX_DIAGRAM_BYTES:
+        return None
     start = re.search(r"<svg\b", text, re.I)
     if not start:
-        return ""
-    depth = 0
-    begin = start.start()
-    for m in _SVG_TOKEN_RE.finditer(text, begin):
-        token = m.group(0)
-        if token.startswith("</"):
-            depth -= 1
-            if depth <= 0:
-                return text[begin:m.end()]
-        elif token.rstrip().endswith("/>"):
-            if depth == 0:
-                return text[begin:m.end()]
-        else:
-            depth += 1
-    return ""
-
-
-def _strip_unsafe_svg_url(m: re.Match) -> str:
-    """Keep only ``href``/``xlink:href``/``src`` values that are bare ``#fragment`` refs.
-
-    Entities are decoded and whitespace/control characters removed before the
-    check, so ``java&#115;cript:`` / ``java\\tscript:`` cannot smuggle a scheme.
-    Anything that is not an internal fragment is dropped entirely (fail closed).
-    """
-    raw = m.group(1)
-    if len(raw) >= 2 and raw[0] in "\"'" and raw[-1] == raw[0]:
-        value = raw[1:-1]
-    else:
-        value = raw
-    value = html.unescape(value)
-    value = re.sub(r"[\x00-\x20]+", "", value)
-    if value.startswith("#"):
-        return m.group(0)
-    return ""
-
-
-def _strip_unsafe_css_url(m: re.Match) -> str:
-    """Keep only CSS ``url(...)`` targets that are bare ``#fragment`` references."""
-    target = html.unescape(m.group(2)).strip()
-    target = re.sub(r"[\x00-\x20]+", "", target)
-    if target.startswith("#"):
-        return m.group(0)
-    return ""
-
-
-def _sanitize_inline_svg(text: str) -> str:
-    """Extract the outermost ``<svg>…</svg>`` and strip active/unsafe content.
-
-    Returns the cleaned SVG string, or ``""`` when no SVG is present. Static
-    markup (geometry, ``style=``, ``viewBox``, ``role``/``aria-*``) is kept while
-    scripts (including unterminated ones), ``foreignObject``, inline event
-    handlers, and non-``#fragment`` URL references are removed. Callers must
-    still gate injection on :func:`_svg_is_safe` so sanitizing fails closed.
-    """
-    svg = _extract_first_svg(text)
-    if not svg:
-        return ""
-    svg = _SVG_SCRIPT_RE.sub("", svg)
-    svg = re.sub(r"<script\b[^>]*>", "", svg, flags=re.I)  # unterminated opening tag
-    svg = re.sub(r"</script\s*>", "", svg, flags=re.I)  # stray closing tag
-    svg = _SVG_FOREIGNOBJECT_RE.sub("", svg)
-    svg = re.sub(r"<foreignObject\b[^>]*>", "", svg, flags=re.I)
-    svg = _SVG_EVENT_RE.sub("", svg)
-    svg = _SVG_URL_ATTR_RE.sub(_strip_unsafe_svg_url, svg)
-    svg = _SVG_CSS_IMPORT_RE.sub("", svg)
-    svg = _SVG_CSS_URL_RE.sub(_strip_unsafe_css_url, svg)
-    svg = re.sub(r"\n\s*\n\s*\n+", "\n\n", svg)
-    return svg.strip()
+        return None
+    end = text.lower().rfind("</svg")
+    if end < start.start():
+        return None
+    tail = re.match(r"</svg\b[^>]*>", text[end:], re.I)
+    if not tail:
+        return None
+    candidate = text[start.start():end] + tail.group(0)
+    try:
+        root = ET.fromstring(candidate)
+    except ET.ParseError:
+        return None
+    if _local_name(root.tag).lower() != "svg":
+        return None
+    _harden_svg_tree(root)
+    svg_bytes = ET.tostring(root, encoding="utf-8")
+    return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
 
 
 def _render_inline(text: str) -> str:
@@ -396,9 +354,13 @@ def markdown_to_html(md: str) -> str:
                     "</div>"
                 )
             elif lang.lower() in ("svg", "diagram-design"):
-                svg = _sanitize_inline_svg(code_body)
-                if svg and _svg_is_safe(svg):
-                    out.append(f'<div class="diagram-wrap">{svg}</div>')
+                src = _diagram_img_src(code_body)
+                if src:
+                    out.append(
+                        '<div class="diagram-wrap">'
+                        f'<img class="diagram-img" alt="diagram" src="{src}">'
+                        "</div>"
+                    )
                 else:
                     cls = f' class="lang-{html.escape(lang)}"' if lang else ""
                     out.append(f"<pre><code{cls}>{html.escape(code_body)}</code></pre>")
@@ -708,7 +670,7 @@ def render_report_page(
   .mermaid-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
   .diagram-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
-  .diagram-wrap svg {{ max-width: 100%; height: auto; }}
+  .diagram-wrap img {{ max-width: 100%; height: auto; display: block; }}
   .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
   .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .85rem; margin-top: .6rem; }}
   .att-card {{ margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .5rem; }}

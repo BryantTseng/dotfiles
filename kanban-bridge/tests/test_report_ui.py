@@ -1,5 +1,7 @@
 """Unit tests for report_ui (interactive report & Q&A helpers)."""
 
+import base64
+import re
 import sys
 import tempfile
 import unittest
@@ -104,204 +106,127 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("<strong>OK</strong>", out)
         self.assertIn('<pre class="mermaid">', out)
 
-    def test_markdown_to_html_inlines_fenced_svg(self):
+    @staticmethod
+    def _diagram_src(out: str) -> str | None:
+        m = re.search(r'src="(data:image/svg\+xml;base64,[^"]+)"', out)
+        return m.group(1) if m else None
+
+    @staticmethod
+    def _decode_svg(src: str) -> str:
+        return base64.b64decode(src.split(",", 1)[1]).decode("utf-8")
+
+    def test_markdown_to_html_inlines_fenced_svg_as_data_uri(self):
         md = (
             "Look:\n\n"
-            '```svg\n<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>\n```\n'
+            '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+            '<circle cx="5" cy="5" r="4"/></svg>\n```\n'
         )
         out = report_ui.markdown_to_html(md)
         self.assertIn('<div class="diagram-wrap">', out)
-        self.assertIn("<svg", out)
+        self.assertIn('class="diagram-img"', out)
         self.assertNotIn("<pre><code", out)
+        src = self._diagram_src(out)
+        self.assertIsNotNone(src)
+        svg = self._decode_svg(src)
+        self.assertIn("<svg", svg)
+        self.assertIn("circle", svg)
 
-    def test_markdown_to_html_diagram_design_extracts_svg(self):
+    def test_diagram_design_full_document_extracts_svg(self):
         doc = (
             "<!doctype html><html><head><style>body{}</style></head><body>"
             "<h1>Diagram</h1><script>alert('x')</script>"
-            '<svg width="20" height="20"><rect width="20" height="20"/></svg>'
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>'
             "<p>footer</p></body></html>"
         )
         out = report_ui.markdown_to_html(f"```diagram-design\n{doc}\n```\n")
         self.assertIn('<div class="diagram-wrap">', out)
-        self.assertIn("<svg", out)
-        self.assertNotIn("<h1>", out)
-        self.assertNotIn("<script", out)
+        self.assertNotIn("<h1", out)
         self.assertNotIn("footer", out)
-
-    def test_sanitize_inline_svg_strips_script_and_handlers(self):
-        raw = (
-            '<svg onload="evil()"><script>alert(1)</script>'
-            '<rect width="5" height="5" style="fill:red"/></svg>'
-        )
-        out = report_ui._sanitize_inline_svg(raw)
-        self.assertIn("<svg", out)
         self.assertNotIn("<script", out)
-        self.assertNotIn("onload", out)
-        self.assertIn('style="fill:red"', out)
+        svg = self._decode_svg(self._diagram_src(out))
+        self.assertIn("<svg", svg)
+        self.assertIn("rect", svg)
 
-    def test_sanitize_inline_svg_strips_external_href(self):
-        raw = (
-            '<svg><image xlink:href="http://evil.example/x.png"/>'
-            '<image src="javascript:alert(1)"/><use href="#local"/></svg>'
-        )
-        out = report_ui._sanitize_inline_svg(raw)
-        self.assertIn("<svg", out)
-        self.assertNotIn("http://evil.example", out)
-        self.assertNotIn("xlink:href", out)
-        self.assertNotIn("javascript:", out)
-        self.assertIn('href="#local"', out)
-
-    def test_sanitize_inline_svg_returns_empty_without_svg(self):
-        self.assertEqual(report_ui._sanitize_inline_svg("no svg here <div>hi</div>"), "")
-
-    def test_svg_sanitizer_neutralizes_reviewer_bypasses(self):
-        # D1: `/` is a valid attribute separator, so `onload=` must still be stripped.
-        d1 = "<svg/onload=alert(1)><rect/></svg>"
-        # D2: entity-encoded / whitespace-smuggled javascript: schemes in href.
-        d2_entity = '<svg><a href="java&#115;cript:alert(1)"/></svg>'
-        d2_hex = '<svg><a href="jav&#x09;ascript:alert(1)"/></svg>'
-        d2_tab = '<svg><a href="java\tscript:alert(1)"/></svg>'
-        # D3: unterminated <script> opening tag.
-        d3 = "<svg><script>alert(1)</svg>"
-        bad_tokens = ("<script", "onload=", "onerror=", "javascript:", "@import", "url(http")
-        for raw in (d1, d2_entity, d2_hex, d2_tab, d3):
-            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
-            for token in bad_tokens:
-                self.assertNotIn(token, out, f"{token!r} leaked from {raw!r}")
-
-        # The event handler in D1 is removed but the geometry is kept.
-        self.assertIn("<rect/>", report_ui._sanitize_inline_svg(d1))
-        self.assertNotIn("onload", report_ui._sanitize_inline_svg(d1))
-        # The dangerous href attributes are dropped entirely.
-        for raw in (d2_entity, d2_hex, d2_tab):
-            self.assertNotIn("href", report_ui._sanitize_inline_svg(raw))
-        # Unterminated script tag is gone.
-        self.assertNotIn("<script", report_ui._sanitize_inline_svg(d3))
-
-    def test_extract_first_svg_returns_only_first_complete_element(self):
-        # Trailing markup after the first </svg> must be discarded.
-        spoof = '<svg></svg><form action="https://evil.example"><input name=pw><button>Login</button></form></svg>'
-        self.assertEqual(report_ui._extract_first_svg(spoof), "<svg></svg>")
-        style = "<svg></svg><style>body{display:none}</style></svg>"
-        self.assertEqual(report_ui._extract_first_svg(style), "<svg></svg>")
-        # Nested <svg> elements are kept via depth counting.
-        nested = '<svg viewBox="0 0 4 4"><svg><rect/></svg><circle/></svg>'
-        self.assertEqual(report_ui._extract_first_svg(nested), nested)
-        # Unbalanced input fails closed.
-        self.assertEqual(report_ui._extract_first_svg("<svg><rect/>"), "")
-        self.assertEqual(report_ui._extract_first_svg("no svg here"), "")
-
-        out_form = report_ui.markdown_to_html(f"```svg\n{spoof}\n```\n")
-        self.assertNotIn("<form", out_form)
-        self.assertNotIn("action=", out_form)
-        self.assertNotIn("<input", out_form)
-        out_style = report_ui.markdown_to_html(f"```svg\n{style}\n```\n")
-        self.assertNotIn("<style", out_style)
-        self.assertNotIn("body{", out_style)
-
-        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
-        self.assertIn('<div class="diagram-wrap">', out_nested)
-        self.assertEqual(out_nested.count("<svg"), 2)
-
-        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
-        self.assertIn("<pre><code", out_bad)
-        self.assertNotIn("diagram-wrap", out_bad)
-
-    def test_extract_first_svg_matches_all_end_tag_forms(self):
-        # </svg/>, </svg />, </svg foo="x"> and </svg\t> are all valid end tags;
-        # trailing HTML after them must not be inlined.
+    def test_diagram_fence_rejects_trailing_html_breakout(self):
+        # Trailing HTML / foreign-content child markup must never become live
+        # page markup: either the XML parser rejects it (junk after the root) and
+        # we fall back to escaped code, or it is sealed inside the data-URI image.
         variants = (
-            '<svg><rect></svg/><form action="https://evil.example"><input name=pw></form></svg>',
-            '<svg><rect></svg /><style>body{display:none}</style></svg>',
-            '<svg><rect></svg foo="x"><style>body{display:none}</style></svg>',
-            '<svg><rect></svg\t><style>body{display:none}</style></svg>',
+            '<svg></svg><form action="https://evil.example"><input name=pw></form></svg>',
+            '<svg></svg><style>body{display:none}</style></svg>',
+            '<svg><div><form action="https://evil.example"><input name="pw"/></form></div></svg>',
+            '<svg><p>hi</p><form action="https://x"><input name="pw"/></form></svg>',
+            '<svg><table><tr><td><form action="https://x"></form></td></tr></table></svg>',
         )
         for raw in variants:
             out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
             self.assertNotIn("<form", out, raw)
-            self.assertNotIn("action=", out, raw)
             self.assertNotIn("<input", out, raw)
             self.assertNotIn("<style", out, raw)
-            self.assertNotIn("body{", out, raw)
+            self.assertNotIn('action="', out, raw)
 
-    def test_extract_first_svg_regressions_still_hold(self):
-        single = '<svg viewBox="0 0 4 4"><rect/></svg>'
-        self.assertIn('<div class="diagram-wrap">', report_ui.markdown_to_html(f"```svg\n{single}\n```\n"))
-        nested = '<svg viewBox="0 0 4 4"><svg><rect/></svg><circle/></svg>'
-        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
-        self.assertIn('<div class="diagram-wrap">', out_nested)
-        self.assertEqual(out_nested.count("<svg"), 2)
-        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
-        self.assertIn("<pre><code", out_bad)
-        self.assertNotIn("diagram-wrap", out_bad)
-
-    def test_svg_sanitizer_closes_url_attribute_bypass(self):
-        # `/`, `"` and tag-start are valid attribute separators; entity-encoded
-        # schemes must not survive, and only `#fragment` URLs may be kept.
-        vectors = (
-            '<svg><a/href="&#106;avascript:alert(1)"><text>click</text></a></svg>',
-            '<svg><a/href="&#x6a;avascript:alert(1)"><text>click</text></a></svg>',
-            '<svg><image/xlink:href="&#106;avascript:alert(1)"/></svg>',
-            '<svg><use/href="&#106;avascript:alert(1)"/></svg>',
-            '<svg x="y"href="&#106;avascript:alert(1)"/></svg>',
-            '<svg><a/href="data:text/html,<script>alert(1)</script>">x</a></svg>',
-        )
-        bad_tokens = (
-            "<script",
-            "onload=",
-            "onclick=",
-            "javascript:",
-            "data:text/html",
-            "@import",
-            "url(http",
-        )
-        for raw in vectors:
-            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
-            for token in bad_tokens:
-                self.assertNotIn(token, out, f"{token!r} leaked from {raw!r}")
-
-        # The click vector must not keep a decodable dangerous href.
-        sanitized_click = report_ui._sanitize_inline_svg(vectors[0]).lower()
-        self.assertNotIn("href", sanitized_click)
-        self.assertNotIn("javascript", sanitized_click)
-        # An internal fragment reference is preserved and considered safe.
-        normal = '<svg><use href="#clip"/></svg>'
-        self.assertTrue(report_ui._svg_is_safe(report_ui._sanitize_inline_svg(normal)))
-        self.assertIn('href="#clip"', report_ui._sanitize_inline_svg(normal))
-
-    def test_svg_is_safe_flags_dangerous_patterns(self):
-        for bad in (
-            '<svg><script>alert(1)</script></svg>',
-            '<svg/onload=alert(1)></svg>',
-            '<svg onerror="x()"></svg>',
+    def test_diagram_fence_neutralizes_active_content(self):
+        # SVG-as-img cannot execute scripts or follow schemes; these asserts are
+        # defense-in-depth on the decoded data-URI payload.
+        raws = (
+            "<svg><script>alert(1)</script></svg>",
+            '<svg onload="alert(1)"><rect/></svg>',
             '<svg><a href="javascript:alert(1)"/></svg>',
             '<svg><a href="&#106;avascript:alert(1)"/></svg>',
-            '<svg><a href="data:text/html,<script>x</script>"/></svg>',
-            '<svg><foreignObject><div/></foreignObject></svg>',
-            "<svg><style>@import 'x.css';</style></svg>",
-            "<svg><style>rect{fill:url(http://evil.example/x)}</style></svg>",
-        ):
-            self.assertFalse(report_ui._svg_is_safe(bad), bad)
+            '<svg><a href="&#x6a;avascript:&#9;alert(1)"/></svg>',
+            '<svg><a href="data:text/html,<b>x</b>"/></svg>',
+        )
+        for raw in raws:
+            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            src = self._diagram_src(out)
+            if src is None:
+                self.assertIn("<pre><code", out, raw)
+                continue
+            decoded = self._decode_svg(src).lower()
+            for token in ("javascript:", "onload=", "data:text/html"):
+                self.assertNotIn(token, decoded, f"{token!r} in {raw!r}")
 
-        good = (
-            '<svg viewBox="0 0 10 10" role="img" aria-label="ok">'
+    def test_diagram_img_src_preserves_safe_fragment_refs(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" role="img" aria-label="ok">'
+            "<title>t</title><desc>d</desc>"
             '<defs><clipPath id="clip"><rect width="9" height="9"/></clipPath></defs>'
             '<rect width="9" height="9" clip-path="url(#clip)" style="fill:red"/>'
             '<use href="#clip"/></svg>'
         )
-        self.assertTrue(report_ui._svg_is_safe(good))
+        src = report_ui._diagram_img_src(svg)
+        self.assertIsNotNone(src)
+        self.assertTrue(src.startswith("data:image/svg+xml;base64,"))
+        decoded = self._decode_svg(src)
+        self.assertIn("<svg", decoded)
+        self.assertIn('href="#clip"', decoded)
+        self.assertIn('clip-path="url(#clip)"', decoded)
+        self.assertIn('role="img"', decoded)
+        self.assertIn("viewBox", decoded)
+        self.assertIn('style="fill:red"', decoded)
 
-    def test_sanitize_inline_svg_handles_large_nested_input_quickly(self):
-        import time
+    def test_diagram_img_src_rejects_bad_inputs(self):
+        for text in ("no svg here <div>hi</div>", "<svg><rect/>", "<svg></svg><form></form></svg>"):
+            self.assertIsNone(report_ui._diagram_img_src(text), text)
+        huge = "<svg>" + "x" * (2 * 1024 * 1024) + "</svg>"
+        self.assertIsNone(report_ui._diagram_img_src(huge))
 
-        depth = 6000
-        raw = "<svg>" + "<g>" * depth + "<rect/>" + "</g>" * depth + "</svg>"
-        self.assertGreater(len(raw), 30000)
-        start = time.monotonic()
-        out = report_ui._sanitize_inline_svg(raw)
-        elapsed = time.monotonic() - start
-        self.assertTrue(out.startswith("<svg>"))
-        self.assertLess(elapsed, 2.0, f"sanitizing took {elapsed:.3f}s (possible ReDoS)")
+    def test_diagram_fence_regressions_still_hold(self):
+        single = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect/></svg>'
+        out_single = report_ui.markdown_to_html(f"```svg\n{single}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out_single)
+        self.assertIn("data:image/svg+xml;base64,", out_single)
+
+        nested = '<svg xmlns="http://www.w3.org/2000/svg"><svg><rect/></svg><circle/></svg>'
+        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out_nested)
+        self.assertIn("data:image/svg+xml;base64,", out_nested)
+        decoded = self._decode_svg(self._diagram_src(out_nested))
+        self.assertEqual(decoded.count("<svg"), 2)
+
+        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
+        self.assertIn("<pre><code", out_bad)
+        self.assertNotIn("diagram-wrap", out_bad)
 
     def test_markdown_to_html_svg_fence_without_svg_falls_back(self):
         out = report_ui.markdown_to_html("```svg\nnot really svg <div>hi</div>\n```\n")
