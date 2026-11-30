@@ -52,6 +52,21 @@ def is_valid_proxy_token(token: str) -> bool:
         return token in _proxy_tokens
 
 
+def cwd_env(env: dict[str, str], cwd: Path) -> dict[str, str]:
+    """Return a copy of `env` with `PWD` pinned to `cwd` and `OLDPWD` dropped.
+
+    `subprocess.Popen(cwd=...)` changes the child process's real working directory but
+    does not rewrite the inherited `PWD`, so runtimes that honor `process.env.PWD`
+    (e.g. OpenCode) would resolve the bridge's systemd `WorkingDirectory` instead of the
+    isolated task worktree — causing agents and their subagents to edit/commit in the
+    live clone rather than the worktree. Pin `PWD` so `/proc/<pid>/cwd` and `$PWD` agree.
+    """
+    out = dict(env)
+    out["PWD"] = str(cwd)
+    out.pop("OLDPWD", None)
+    return out
+
+
 @dataclass
 class Label:
     id: str
