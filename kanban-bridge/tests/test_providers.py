@@ -1557,14 +1557,14 @@ class TestOrchestratorMode(unittest.TestCase):
             self.assertIn("`swarm` or `invoke_subagent` in Agy", p_orch)
 
             # The prompt should steer to the `diagram-design` skill (fenced ```diagram-design
-            # block) rather than Mermaid.
+            # block) rather than a Mermaid/other code-diagram DSL.
             p_plan = bridge.system_prompt(plain, [], cwd, plan_only=True)
             self.assertIn("diagram-design", p_plan)
             self.assertIn("```diagram-design", p_plan)
-            self.assertNotIn("mermaid", p_plan)
+            self.assertNotIn("mermaid", p_plan.lower())
             self.assertIn("diagram-design", p_plain)
             self.assertIn("```diagram-design", p_plain)
-            self.assertNotIn("mermaid", p_plain)
+            self.assertNotIn("mermaid", p_plain.lower())
 
     def test_model_override_for_claude_and_agy(self):
         from unittest import mock
