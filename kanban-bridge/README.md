@@ -7,7 +7,8 @@ A self-hosted **Planka v2** kanban board bridged to headless **`agy --sandbox`**
 ## Architecture & Workflow
 
 - **Live Board UI:** Self-hosted Planka v2 at `BRIDGE_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
-- **Console Task Monitoring:** The console (`/`) lists the tasks root (`BRIDGE_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
+- **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Boards** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — provider/model fallbacks), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/logs`) instead of one over-fetching `/api/status`. No build step or third-party deps.
+- **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`BRIDGE_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
 - **Trigger:** Applying the configured trigger label (`BRIDGE_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
 - **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
 - **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.
@@ -39,7 +40,7 @@ A self-hosted **Planka v2** kanban board bridged to headless **`agy --sandbox`**
 - **Long Runs & Skills:** Default `BRIDGE_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
-- **Auto-Reload & Graceful Stop:** Editing `bridge.py` or `providers/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
+- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `providers/*.py`, `tools/*.py`, or `console/**/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
 
 ---
 
@@ -50,6 +51,14 @@ kanban-bridge/
 ├── README.md                 # This setup plan & runbook
 ├── AGENTS.md                 # Operational guardrails (symlinked as CLAUDE.md & GEMINI.md)
 ├── bridge.py                 # Core orchestrator (uv PEP 723 script)
+├── ui.py                     # Web UI backend helpers (settings, pricing, logs, tasks) + console back-compat
+├── report_ui.py              # Report rendering + Q&A helpers
+├── console/                  # Multi-page web console (stdlib static handler, no build step)
+│   ├── __init__.py           # Page registry + render() (+ back-compat DASHBOARD_HTML)
+│   ├── layout.py             # Shared HTML shell (head, nav, header, scripts)
+│   ├── assets.py             # Traversal-safe /static resolver
+│   ├── pages/                # One module per page: overview, boards, tools, tasks, settings, logs
+│   └── static/               # console.css, common.js, pages/*.js
 ├── providers/
 │   ├── __init__.py           # Pluggable BoardProvider & AgentProvider ABCs + proxy token registry
 │   ├── planka.py             # Planka v2 provider (WebSockets, X-Api-Key, webhooks)
