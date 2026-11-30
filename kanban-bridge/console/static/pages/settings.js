@@ -253,3 +253,4 @@ async function saveSettings(andRestart) {
 document.addEventListener("DOMContentLoaded", function () {
   loadSettings().then(loadModelSuggestions);
 });
+Console.setPageRefresh(loadSettings);

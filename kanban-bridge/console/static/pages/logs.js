@@ -19,11 +19,14 @@ function renderLogList(logs) {
     const dt = new Date(l.mtime * 1000).toLocaleString();
     const kb = (l.size_bytes / 1024).toFixed(1);
     const cls = selectedSession === l.session_id ? "log-item active" : "log-item";
-    return `<div class="${cls}" onclick="selectLog('${Console.escapeHtml(l.session_id)}')">
+    return `<div class="${cls}" data-sid="${Console.escapeHtml(l.session_id)}">
       <div>${Console.escapeHtml(l.session_id)}</div>
       <div class="log-meta">${dt} · ${kb} KB</div>
     </div>`;
   }).join("") || '<div class="log-item">No session logs found</div>';
+  listEl.querySelectorAll("[data-sid]").forEach(el => {
+    el.addEventListener("click", function () { selectLog(el.dataset.sid); });
+  });
 }
 
 async function selectLog(sid) {
@@ -44,4 +47,4 @@ async function reloadSelectedLog() {
 }
 
 document.addEventListener("DOMContentLoaded", loadLogs);
-Console.onStatus(loadLogs);
+Console.setPageRefresh(loadLogs);

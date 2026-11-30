@@ -1,6 +1,8 @@
 "use strict";
 
-/* Overview: render the four stat cards from the slim /api/status payload. */
+/* Overview: render the four stat cards from the slim /api/status payload.
+   Its data loader is the shared status refresh, so Console.refreshAll() (header
+   Refresh) already re-renders this page via onStatus - no page-specific hook. */
 Console.onStatus(function (data) {
   const jobs = Object.entries(data.active_jobs || {});
   const active = document.getElementById("stat-active");

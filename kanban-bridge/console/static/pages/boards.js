@@ -40,7 +40,7 @@ function renderBoards(bo) {
       const colCell = missing.length
         ? `<span class="col-warn">Missing: ${missing.map(Console.escapeHtml).join(", ")}</span>`
         : `<span class="col-ok">${b.columns.length}/${totalCols} OK</span>`;
-      const link = b.url
+      const link = (b.url && /^https?:\/\//i.test(b.url))
         ? `<a href="${Console.escapeHtml(b.url)}" target="_blank" rel="noopener">${Console.escapeHtml(b.name)}</a>`
         : Console.escapeHtml(b.name);
       return `<tr>
@@ -95,3 +95,4 @@ async function createBoard() {
 }
 
 document.addEventListener("DOMContentLoaded", () => loadBoards(false));
+Console.setPageRefresh(loadBoards);

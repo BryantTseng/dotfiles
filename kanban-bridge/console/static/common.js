@@ -66,10 +66,15 @@
   }
 
   let currentStatus = null;
+  let pageRefresh = null;
 
-  async function refreshStatus(force) {
+  function setPageRefresh(fn) {
+    pageRefresh = fn;
+  }
+
+  async function refreshStatus() {
     try {
-      const data = await fetchJSON(force ? "/api/status?force=1" : "/api/status");
+      const data = await fetchJSON("/api/status");
       currentStatus = data;
       const pill = document.getElementById("status-pill");
       if (pill) {
@@ -91,6 +96,14 @@
     }
   }
 
+  // Header "Refresh" re-runs the status refresh plus the current page's loader.
+  async function refreshAll(force) {
+    await refreshStatus();
+    if (pageRefresh) {
+      try { await pageRefresh(force); } catch (e) { console.error(e); }
+    }
+  }
+
   async function serviceAction(action) {
     if (action === "stop" && !confirm("Stop kanban-bridge cleanly after active runs finish?")) return;
     try {
@@ -100,7 +113,7 @@
         body: JSON.stringify({ action }),
       });
       setToast(data.message || "OK", false);
-      setTimeout(refreshStatus, 1500);
+      setTimeout(function () { refreshAll(true); }, 1500);
     } catch (e) {
       setToast(e.message, true);
     }
@@ -123,7 +136,9 @@
     parseList: parseList,
     fetchJSON: fetchJSON,
     onStatus: onStatus,
+    setPageRefresh: setPageRefresh,
     refreshStatus: refreshStatus,
+    refreshAll: refreshAll,
     serviceAction: serviceAction,
     get status() { return currentStatus; },
   };

@@ -46,7 +46,7 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
     </div>
     <div class="actions">
       <a id="planka-link" href="http://localhost:8787/board" target="_blank" rel="noopener"><button type="button">Open Planka</button></a>
-      <button type="button" onclick="Console.refreshStatus(true)">Refresh</button>
+      <button type="button" onclick="Console.refreshAll(true)">Refresh</button>
       <button type="button" class="primary" onclick="Console.serviceAction('restart')">Restart Bridge</button>
       <button type="button" class="danger" onclick="Console.serviceAction('stop')">Stop Bridge</button>
     </div>

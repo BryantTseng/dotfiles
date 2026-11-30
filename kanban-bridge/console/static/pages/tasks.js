@@ -81,3 +81,4 @@ async function deleteAllTasks() {
 }
 
 document.addEventListener("DOMContentLoaded", () => loadTasks(false));
+Console.setPageRefresh(loadTasks);
