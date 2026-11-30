@@ -154,6 +154,62 @@ class ReportUiTests(unittest.TestCase):
     def test_sanitize_inline_svg_returns_empty_without_svg(self):
         self.assertEqual(report_ui._sanitize_inline_svg("no svg here <div>hi</div>"), "")
 
+    def test_svg_sanitizer_neutralizes_reviewer_bypasses(self):
+        # D1: `/` is a valid attribute separator, so `onload=` must still be stripped.
+        d1 = "<svg/onload=alert(1)><rect/></svg>"
+        # D2: entity-encoded / whitespace-smuggled javascript: schemes in href.
+        d2_entity = '<svg><a href="java&#115;cript:alert(1)"/></svg>'
+        d2_hex = '<svg><a href="jav&#x09;ascript:alert(1)"/></svg>'
+        d2_tab = '<svg><a href="java\tscript:alert(1)"/></svg>'
+        # D3: unterminated <script> opening tag.
+        d3 = "<svg><script>alert(1)</svg>"
+        bad_tokens = ("<script", "onload=", "onerror=", "javascript:", "@import", "url(http")
+        for raw in (d1, d2_entity, d2_hex, d2_tab, d3):
+            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            for token in bad_tokens:
+                self.assertNotIn(token, out, f"{token!r} leaked from {raw!r}")
+
+        # The event handler in D1 is removed but the geometry is kept.
+        self.assertIn("<rect/>", report_ui._sanitize_inline_svg(d1))
+        self.assertNotIn("onload", report_ui._sanitize_inline_svg(d1))
+        # The dangerous href attributes are dropped entirely.
+        for raw in (d2_entity, d2_hex, d2_tab):
+            self.assertNotIn("href", report_ui._sanitize_inline_svg(raw))
+        # Unterminated script tag is gone.
+        self.assertNotIn("<script", report_ui._sanitize_inline_svg(d3))
+
+    def test_svg_is_safe_flags_dangerous_patterns(self):
+        for bad in (
+            '<svg><script>alert(1)</script></svg>',
+            '<svg/onload=alert(1)></svg>',
+            '<svg onerror="x()"></svg>',
+            '<svg><a href="javascript:alert(1)"/></svg>',
+            '<svg><foreignObject><div/></foreignObject></svg>',
+            "<svg><style>@import 'x.css';</style></svg>",
+            "<svg><style>rect{fill:url(http://evil.example/x)}</style></svg>",
+        ):
+            self.assertFalse(report_ui._svg_is_safe(bad), bad)
+
+        good = (
+            '<svg viewBox="0 0 10 10" role="img" aria-label="ok">'
+            '<defs><clipPath id="clip"><rect width="9" height="9"/></clipPath></defs>'
+            '<rect width="9" height="9" clip-path="url(#clip)" style="fill:red"/>'
+            '<use href="#clip"/></svg>'
+        )
+        self.assertTrue(report_ui._svg_is_safe(good))
+
+    def test_sanitize_inline_svg_handles_large_nested_input_quickly(self):
+        import time
+
+        depth = 6000
+        raw = "<svg>" + "<g>" * depth + "<rect/>" + "</g>" * depth + "</svg>"
+        self.assertGreater(len(raw), 30000)
+        start = time.monotonic()
+        out = report_ui._sanitize_inline_svg(raw)
+        elapsed = time.monotonic() - start
+        self.assertTrue(out.startswith("<svg>"))
+        self.assertLess(elapsed, 2.0, f"sanitizing took {elapsed:.3f}s (possible ReDoS)")
+
     def test_markdown_to_html_svg_fence_without_svg_falls_back(self):
         out = report_ui.markdown_to_html("```svg\nnot really svg <div>hi</div>\n```\n")
         self.assertIn("<pre><code", out)

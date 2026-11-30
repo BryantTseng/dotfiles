@@ -214,18 +214,56 @@ _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 _SVG_RE = re.compile(r"<svg\b.*</svg\s*>", re.I | re.S)
 _SVG_SCRIPT_RE = re.compile(r"<script\b.*?</script\s*>", re.I | re.S)
 _SVG_FOREIGNOBJECT_RE = re.compile(r"<foreignObject\b.*?</foreignObject\s*>", re.I | re.S)
-_SVG_EVENT_RE = re.compile(r"\son\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+# Event handlers: the attribute name may be preceded by whitespace, ``/`` or the
+# tag start (``<``); the negative lookbehind avoids matching ``data-onload`` etc.
+_SVG_EVENT_RE = re.compile(r"(?<![-\w])on\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 _SVG_URL_ATTR_RE = re.compile(r"\s(?:href|xlink:href|src)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 _SVG_CSS_IMPORT_RE = re.compile(r"@import[^;]*;?", re.I)
-_SVG_CSS_URL_RE = re.compile(r"url\(\s*['\"]?(?:https?:)?//[^)]*\)", re.I)
+_SVG_CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^)'\"]*)\1\s*\)", re.I)
+
+# Fail-closed safety net: any of these remaining in the sanitized SVG means the
+# markup is not trustworthy and must be rendered as escaped code instead.
+_SVG_UNSAFE_PATTERNS = (
+    re.compile(r"<\s*script", re.I),
+    re.compile(r"(?<![-\w])on\w+\s*=", re.I),
+    re.compile(r"javascript:", re.I),
+    re.compile(r"<\s*foreignObject", re.I),
+    re.compile(r"@import", re.I),
+    re.compile(r"url\(\s*['\"]?(?!#)", re.I),
+)
+
+
+def _svg_is_safe(svg: str) -> bool:
+    """Return ``True`` only when ``svg`` contains no known active content."""
+    return not any(p.search(svg) for p in _SVG_UNSAFE_PATTERNS)
 
 
 def _strip_unsafe_svg_url(m: re.Match) -> str:
-    """Drop ``href``/``xlink:href``/``src`` attributes pointing at external or ``javascript:`` targets."""
-    value = m.group(1).strip().strip('"').strip("'").strip().lower()
-    if value.startswith(("javascript:", "http:", "https:", "//")):
-        return ""
-    return m.group(0)
+    """Keep only ``href``/``xlink:href``/``src`` values that are bare ``#fragment`` refs.
+
+    Entities are decoded and whitespace/control characters removed before the
+    check, so ``java&#115;cript:`` / ``java\\tscript:`` cannot smuggle a scheme.
+    Anything that is not an internal fragment is dropped entirely (fail closed).
+    """
+    raw = m.group(1)
+    if len(raw) >= 2 and raw[0] in "\"'" and raw[-1] == raw[0]:
+        value = raw[1:-1]
+    else:
+        value = raw
+    value = html.unescape(value)
+    value = re.sub(r"[\x00-\x20]+", "", value)
+    if value.startswith("#"):
+        return m.group(0)
+    return ""
+
+
+def _strip_unsafe_css_url(m: re.Match) -> str:
+    """Keep only CSS ``url(...)`` targets that are bare ``#fragment`` references."""
+    target = html.unescape(m.group(2)).strip()
+    target = re.sub(r"[\x00-\x20]+", "", target)
+    if target.startswith("#"):
+        return m.group(0)
+    return ""
 
 
 def _sanitize_inline_svg(text: str) -> str:
@@ -233,20 +271,23 @@ def _sanitize_inline_svg(text: str) -> str:
 
     Returns the cleaned SVG string, or ``""`` when no SVG is present. Static
     markup (geometry, ``style=``, ``viewBox``, ``role``/``aria-*``) is kept while
-    scripts, ``foreignObject``, inline event handlers, and external or
-    ``javascript:`` URL references are removed, so fenced SVG/diagram-design
-    blocks can be inlined without allowing script execution.
+    scripts (including unterminated ones), ``foreignObject``, inline event
+    handlers, and non-``#fragment`` URL references are removed. Callers must
+    still gate injection on :func:`_svg_is_safe` so sanitizing fails closed.
     """
     m = _SVG_RE.search(text)
     if not m:
         return ""
     svg = m.group(0)
     svg = _SVG_SCRIPT_RE.sub("", svg)
+    svg = re.sub(r"<script\b[^>]*>", "", svg, flags=re.I)  # unterminated opening tag
+    svg = re.sub(r"</script\s*>", "", svg, flags=re.I)  # stray closing tag
     svg = _SVG_FOREIGNOBJECT_RE.sub("", svg)
+    svg = re.sub(r"<foreignObject\b[^>]*>", "", svg, flags=re.I)
     svg = _SVG_EVENT_RE.sub("", svg)
     svg = _SVG_URL_ATTR_RE.sub(_strip_unsafe_svg_url, svg)
     svg = _SVG_CSS_IMPORT_RE.sub("", svg)
-    svg = _SVG_CSS_URL_RE.sub("", svg)
+    svg = _SVG_CSS_URL_RE.sub(_strip_unsafe_css_url, svg)
     svg = re.sub(r"\n\s*\n\s*\n+", "\n\n", svg)
     return svg.strip()
 
@@ -323,7 +364,7 @@ def markdown_to_html(md: str) -> str:
                 )
             elif lang.lower() in ("svg", "diagram-design"):
                 svg = _sanitize_inline_svg(code_body)
-                if svg:
+                if svg and _svg_is_safe(svg):
                     out.append(f'<div class="diagram-wrap">{svg}</div>')
                 else:
                     cls = f' class="lang-{html.escape(lang)}"' if lang else ""
