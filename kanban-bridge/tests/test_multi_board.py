@@ -280,7 +280,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c12",
             title="Approved plan",
             project_name="clerk",
-            labels=[Label(id="1", title="direct")],
+            labels=[Label(id="1", title="plan-first")],
         )
         fake = _FakeBoard(task)
         with (
@@ -289,8 +289,13 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(bridge, "BOARD", fake, create=True),
             mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
         ):
-            self.assertFalse(bridge.is_plan_first(task))
-            self.assertEqual(bridge.execution_mode_of(task), "direct")
+            self.assertTrue(bridge.is_plan_first(task))
+            # Simulate plan approval: drop `plan-first`, attach `direct`.
+            fake.remove_labels(task, lambda t: t.strip().lower() == "plan-first")
+            fake.add_label(task.id, "direct", bridge.LABEL_COLORS["direct"])
+            swapped = fake.get_task(task.id)
+            self.assertFalse(bridge.is_plan_first(swapped))
+            self.assertEqual(bridge.execution_mode_of(swapped), "direct")
 
 
 class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):

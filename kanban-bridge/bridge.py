@@ -419,10 +419,10 @@ def workspace_mode_of(task: Task) -> str | None:
     board_key = (task.project_name or "").strip().lower()
     if board_key and board_key not in discover_workdirs():
         return SCRATCH_LABEL
-    if JUST_DO_IT_LABEL.lower() in low:
-        return WORKTREE_LABEL
     if SCRATCH_LABEL in low:
         return SCRATCH_LABEL
+    if JUST_DO_IT_LABEL.lower() in low:
+        return WORKTREE_LABEL
     if INPLACE_LABEL in low:
         return INPLACE_LABEL
     if WORKTREE_LABEL in low:
