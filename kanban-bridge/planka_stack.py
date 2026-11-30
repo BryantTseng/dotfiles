@@ -342,8 +342,8 @@ def provision(env: dict[str, str]) -> dict[str, str]:
         ("plan-first", "egg-yellow"),
         ("direct", "sunny-grass"),
         ("orchestrator", "lilac-eyes"),
+        ("just-do-it", "pink-tulip"),
         ("worktree", "lagoon-blue"),
-        ("in-place", "pumpkin-orange"),
         ("scratch", "muddy-grey"),
     ]
     existing_labels = {l.get("name") for l in inc.get("labels") or [] if l.get("name")}

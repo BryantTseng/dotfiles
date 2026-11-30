@@ -290,23 +290,29 @@ def cmd_create(cli: PlankaClient, args) -> None:
 
     attached = []
     ws = (args.workspace or "").strip().lower()
+    ws_label = "worktree" if args.just_do_it and args.repo else ws
     if args.repo:
         repo_lbl = f"repo:{args.repo.strip().lower()}"
         ensure_and_attach(repo_lbl, "antique-blue")
         attached.append(repo_lbl)
-        if ws in ("worktree", "in-place"):
-            ensure_and_attach(ws, "lagoon-blue" if ws == "worktree" else "pumpkin-orange")
-            attached.append(ws)
-    elif ws == "scratch":
+        if ws_label == "worktree":
+            ensure_and_attach("worktree", "lagoon-blue")
+            attached.append("worktree")
+    elif ws_label == "scratch":
         ensure_and_attach("scratch", "muddy-grey")
         attached.append("scratch")
-    if args.plan_first:
-        ensure_and_attach("plan-first", "egg-yellow")
-        attached.append("plan-first")
-    elif args.direct:
+    if args.just_do_it:
+        ensure_and_attach("just-do-it", "pink-tulip")
+        attached.append("just-do-it")
         ensure_and_attach("direct", "sunny-grass")
         attached.append("direct")
-    if args.orchestrator:
+    else:
+        if args.direct and not args.plan_first:
+            ensure_and_attach("direct", "sunny-grass")
+            attached.append("direct")
+        else:
+            ensure_and_attach("plan-first", "egg-yellow")
+            attached.append("plan-first")
         ensure_and_attach("orchestrator", "lilac-eyes")
         attached.append("orchestrator")
     if args.trigger:
@@ -499,12 +505,13 @@ def main() -> None:
     p_create.add_argument("--repo", help="Attach repo:<name> label (e.g. clerk, dotfiles)")
     p_create.add_argument(
         "--workspace",
-        choices=["worktree", "in-place", "scratch"],
-        help="Workspace mode: isolated git worktree, in-place repo dir, or standalone scratch dir",
+        choices=["worktree", "scratch"],
+        help="Workspace mode: isolated git worktree or standalone scratch dir",
     )
-    p_create.add_argument("--plan-first", action="store_true", help="Attach plan-first label (spec/Q&A before coding)")
+    p_create.add_argument("--plan-first", action="store_true", help="Attach plan-first label (default: spec/Q&A before coding)")
     p_create.add_argument("--direct", action="store_true", help="Attach direct label (start coding immediately)")
-    p_create.add_argument("--orchestrator", action="store_true", help="Attach orchestrator label (coordinator mode: delegate coding & review to subagents)")
+    p_create.add_argument("--just-do-it", action="store_true", help="Direct + worktree + orchestrator off (only escape hatch from the defaults)")
+    p_create.add_argument("--orchestrator", action="store_true", help="Redundant: orchestrator is on by default (ignored with --just-do-it)")
     p_create.add_argument("--trigger", action="store_true", help="Attach the configured trigger label to start a run")
 
     p_move = sub.add_parser("move", help="Move a card to a column by name")

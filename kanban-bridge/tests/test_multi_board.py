@@ -33,6 +33,33 @@ def _init_git_repo(path: Path) -> None:
     subprocess.run(["git", "-C", str(path), "commit", "-m", "init"], check=True, capture_output=True)
 
 
+class _FakeBoard:
+    """Minimal board recording labels for reconcile tests."""
+
+    def __init__(self, task: Task, bucket: str = "to-do"):
+        self.labels = {l.title.strip().lower(): l.title for l in task.labels}
+        self._task = task
+        self._bucket = bucket
+
+    def current_bucket(self, task: Task) -> str:
+        return self._bucket
+
+    def add_label(self, task_id: str, title: str, color: str) -> None:
+        self.labels[title.strip().lower()] = title
+
+    def remove_labels(self, task: Task, predicate) -> None:
+        for key in [k for k, v in self.labels.items() if predicate(v)]:
+            del self.labels[key]
+
+    def get_task(self, task_id: str) -> Task:
+        return Task(
+            id=self._task.id,
+            title=self._task.title,
+            project_name=self._task.project_name,
+            labels=[Label(id=str(i), title=v) for i, v in enumerate(self.labels.values())],
+        )
+
+
 class TestMultiBoardRouting(unittest.TestCase):
     def setUp(self):
         self.repos = {"clerk": Path("/tmp/repos/clerk"), "dotfiles": Path("/tmp/repos/dotfiles")}
@@ -110,11 +137,115 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
             mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
         ):
-            self.assertTrue(bridge.needs_intake(task))
+            # Execution mode now defaults to plan-first, so a repo board needs no intake.
+            self.assertFalse(bridge.needs_intake(task))
+            self.assertEqual(bridge.execution_mode_of(task), "plan-first")
             txt = bridge.intake_comment_text(task)
             self.assertIn("Board Target:", txt)
             self.assertIn("clerk", txt)
             self.assertIn("worktree", txt)
+            self.assertIn("just-do-it", txt)
+
+    def test_unknown_workspace_still_triggers_intake(self):
+        task = Task(id="c5b", title="New feature", project_name="", labels=[Label(id="1", title="agy")])
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertIsNone(bridge.workspace_mode_of(task))
+            self.assertTrue(bridge.needs_intake(task))
+
+    def test_defaults_reconcile_to_plan_first_and_orchestrator(self):
+        task = Task(id="c6", title="New feature", project_name="clerk", labels=[Label(id="1", title="agy")])
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", fake, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertEqual(bridge.execution_mode_of(task), "plan-first")
+            self.assertTrue(bridge.is_plan_first(task))
+            self.assertTrue(bridge.is_orchestrator(task))
+            reconciled = bridge.reconcile_default_labels(task)
+        titles = {t.lower() for t in reconciled.label_titles}
+        self.assertIn("plan-first", titles)
+        self.assertIn("orchestrator", titles)
+
+    def test_just_do_it_repo_board_is_worktree_direct_without_orchestrator(self):
+        task = Task(
+            id="c7",
+            title="Quick fix",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="just-do-it")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", fake, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertEqual(bridge.workspace_mode_of(task), "worktree")
+            self.assertEqual(bridge.execution_mode_of(task), "direct")
+            self.assertFalse(bridge.is_plan_first(task))
+            self.assertFalse(bridge.is_orchestrator(task))
+            reconciled = bridge.reconcile_default_labels(task)
+        titles = {t.lower() for t in reconciled.label_titles}
+        self.assertIn("just-do-it", titles)
+        self.assertIn("direct", titles)
+        self.assertIn("worktree", titles)
+        self.assertNotIn("plan-first", titles)
+        self.assertNotIn("orchestrator", titles)
+
+    def test_just_do_it_general_board_is_scratch(self):
+        task = Task(
+            id="c8",
+            title="Quick note",
+            project_name="General",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="just-do-it")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", fake, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertEqual(bridge.workspace_mode_of(task), "scratch")
+            self.assertEqual(bridge.execution_mode_of(task), "direct")
+            self.assertFalse(bridge.is_orchestrator(task))
+            reconciled = bridge.reconcile_default_labels(task)
+        titles = {t.lower() for t in reconciled.label_titles}
+        self.assertIn("direct", titles)
+        self.assertNotIn("worktree", titles)
+        self.assertNotIn("plan-first", titles)
+        self.assertNotIn("orchestrator", titles)
+
+    def test_explicit_direct_keeps_orchestrator_on(self):
+        task = Task(
+            id="c9",
+            title="Just code it",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="direct")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
+            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(bridge, "BOARD", fake, create=True),
+            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertEqual(bridge.execution_mode_of(task), "direct")
+            self.assertFalse(bridge.is_plan_first(task))
+            self.assertTrue(bridge.is_orchestrator(task))
+            reconciled = bridge.reconcile_default_labels(task)
+        titles = {t.lower() for t in reconciled.label_titles}
+        self.assertIn("direct", titles)
+        self.assertIn("orchestrator", titles)
+        self.assertNotIn("plan-first", titles)
 
 
 class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):

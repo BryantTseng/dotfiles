@@ -106,6 +106,7 @@ TRIGGER_LABEL = ENV.get("BRIDGE_TRIGGER_LABEL", "agy")
 PLAN_FIRST_LABEL = ENV.get("BRIDGE_PLAN_FIRST_LABEL", "plan-first")
 DIRECT_LABEL = "direct"
 ORCHESTRATOR_LABEL = ENV.get("BRIDGE_ORCHESTRATOR_LABEL", "orchestrator")
+JUST_DO_IT_LABEL = ENV.get("BRIDGE_JUST_DO_IT_LABEL", "just-do-it")
 DEFAULT_AGY_ORCHESTRATOR_MODEL = "gemini-pro-orchestrator-neon"
 
 
@@ -418,6 +419,8 @@ def workspace_mode_of(task: Task) -> str | None:
     board_key = (task.project_name or "").strip().lower()
     if board_key and board_key not in discover_workdirs():
         return SCRATCH_LABEL
+    if JUST_DO_IT_LABEL.lower() in low:
+        return WORKTREE_LABEL
     if SCRATCH_LABEL in low:
         return SCRATCH_LABEL
     if INPLACE_LABEL in low:
@@ -431,23 +434,22 @@ def workspace_mode_of(task: Task) -> str | None:
     return None
 
 
-def execution_mode_of(task: Task) -> str | None:
-    """Return 'plan-first', 'direct', or None if not yet chosen."""
+def execution_mode_of(task: Task) -> str:
+    """Return 'plan-first' or 'direct'; plan-first is the default."""
     low = {l.strip().lower() for l in task.label_titles}
     if PLAN_FIRST_LABEL.lower() in low or BOARD.current_bucket(task) == BUCKET_PLANNING:
         return PLAN_FIRST_LABEL
-    if DIRECT_LABEL in low:
+    if DIRECT_LABEL in low or JUST_DO_IT_LABEL.lower() in low:
         return DIRECT_LABEL
-    return None
+    return PLAN_FIRST_LABEL
 
 
 def needs_intake(task: Task) -> bool:
-    """Return True when a new card hasn't explicitly chosen workspace mode and plan-first/direct."""
+    """Return True only when a new card's workspace cannot be inferred."""
     if not REQUIRE_INTAKE or task.done or session_of(task) is not None:
         return False
     ws = workspace_mode_of(task)
-    mode = execution_mode_of(task)
-    if mode is None or ws is None:
+    if ws is None:
         return True
     # If worktree/in-place was picked, a repo or workdir must also be selected
     if ws in (WORKTREE_LABEL, INPLACE_LABEL):
@@ -683,13 +685,17 @@ PLAN_APPROVE_RE = re.compile(
 
 
 def is_plan_first(task: Task) -> bool:
-    if any(l.strip().lower() == PLAN_FIRST_LABEL.lower() for l in task.label_titles):
+    if BOARD.current_bucket(task) == BUCKET_PLANNING:
         return True
-    return BOARD.current_bucket(task) == BUCKET_PLANNING
+    low = {l.strip().lower() for l in task.label_titles}
+    if DIRECT_LABEL in low or JUST_DO_IT_LABEL.lower() in low:
+        return False
+    return True
 
 
 def is_orchestrator(task: Task) -> bool:
-    return any(l.strip().lower() == ORCHESTRATOR_LABEL.lower() for l in task.label_titles)
+    low = {l.strip().lower() for l in task.label_titles}
+    return JUST_DO_IT_LABEL.lower() not in low
 
 
 def system_prompt(
@@ -1283,7 +1289,36 @@ LABEL_COLORS = {
     PLAN_FIRST_LABEL: "fbc02d",
     DIRECT_LABEL: "43a047",
     ORCHESTRATOR_LABEL: "7e57c2",
+    JUST_DO_IT_LABEL: "ad1457",
 }
+
+
+def reconcile_default_labels(task: Task) -> Task:
+    """Make a new card's visible labels match its effective mode.
+
+    Default cards get `plan-first` + `orchestrator`; explicit `direct` keeps
+    `orchestrator` on; `just-do-it` drops both and adds `direct` (+ `worktree`
+    when a repo is resolvable).
+    """
+    low = {l.strip().lower() for l in task.label_titles}
+    if is_orchestrator(task):
+        if ORCHESTRATOR_LABEL.lower() not in low:
+            BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
+    else:
+        BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
+    if execution_mode_of(task) == DIRECT_LABEL:
+        BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
+        if DIRECT_LABEL not in low:
+            BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
+    elif PLAN_FIRST_LABEL.lower() not in low:
+        BOARD.add_label(task.id, PLAN_FIRST_LABEL, LABEL_COLORS[PLAN_FIRST_LABEL])
+    if (
+        JUST_DO_IT_LABEL.lower() in low
+        and WORKTREE_LABEL not in low
+        and workspace_mode_of(task) == WORKTREE_LABEL
+    ):
+        BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
+    return BOARD.get_task(task.id)
 
 
 def sign_setup(task_id: str) -> str:
@@ -1312,13 +1347,13 @@ def intake_comment_text(task: Task) -> str:
             target_hint = f"- **Board Target:** `{board_name}` → standalone `scratch` folder\n"
     return (
         f"### {INTAKE_HEAD}\n\n"
-        f"Choose execution mode before `{AGENT.name}` starts (0 tokens used):\n\n"
+        f"Pick a target before `{AGENT.name}` starts (0 tokens used):\n\n"
         f"👉 **[⚙️ Configure & Start]({setup_link(task.id)})**\n\n"
         f"{target_hint}"
-        "- **Target (override if needed):** `scratch`, or `<repo>` with `worktree` / `in-place`\n"
-        "- **Mode:** `plan-first` *(spec & numbered Q&A before coding)* or `direct` *(implement right away)*\n"
-        f"- **Optional:** `{ORCHESTRATOR_LABEL}` *(act as coordinator; delegate coding & review to subagents)*\n\n"
-        "*or reply with keywords like `plan-first`, `direct orchestrator`, or attach labels on this card*"
+        "- **Target (override if needed):** `<repo>` (`worktree`) or `scratch`\n"
+        f"- **Defaults:** `{PLAN_FIRST_LABEL}` + `{ORCHESTRATOR_LABEL}`\n"
+        f"- **Fast path:** attach `{JUST_DO_IT_LABEL}` (or reply `just-do-it`) for `{DIRECT_LABEL}` with no orchestrator\n\n"
+        "*or reply with keywords like `plan-first`, `direct orchestrator`, `clerk worktree`, or attach labels on this card*"
     )
 
 
@@ -1326,11 +1361,9 @@ def apply_intake_selection(
     task: Task,
     repo_choice: str,
     custom_path: str,
-    ws_kind: str,
-    mode: str,
-    orchestrator: bool = False,
+    ws_kind: str = WORKTREE_LABEL,
 ) -> str:
-    """Apply target repo/scratch, worktree/in-place, plan-first/direct, and optional orchestrator labels."""
+    """Apply the chosen target (repo worktree or scratch) plus default mode labels."""
     repos = discover_repos()
     BOARD.remove_labels(
         task,
@@ -1353,33 +1386,26 @@ def apply_intake_selection(
         p = Path(custom_path).expanduser().resolve()
         if not (p.is_dir() and (p / ".git").exists()):
             raise ValueError(f"Custom path is not a git repository: {custom_path}")
-        if ws_kind not in (WORKTREE_LABEL, INPLACE_LABEL):
-            ws_kind = WORKTREE_LABEL
         # Use short name if it lives in discover_repos, else full path
         matched = next((k for k, v in repos.items() if v == p), None)
         label_val = matched if matched else str(p)
         BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{label_val}", "1e88e5")
-        BOARD.add_label(task.id, ws_kind, LABEL_COLORS[ws_kind])
-        ws_desc = f"{p.name} ({ws_kind})"
+        BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
+        ws_desc = f"{p.name} ({WORKTREE_LABEL})"
     elif not repo_choice or repo_choice == SCRATCH_LABEL:
         BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
         ws_desc = "scratch"
     else:
         if repo_choice not in repos:
             raise ValueError(f"Unknown repository: {repo_choice!r}")
-        if ws_kind not in (WORKTREE_LABEL, INPLACE_LABEL):
-            ws_kind = WORKTREE_LABEL
         BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{repo_choice}", "1e88e5")
-        BOARD.add_label(task.id, ws_kind, LABEL_COLORS[ws_kind])
-        ws_desc = f"{repo_choice} ({ws_kind})"
+        BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
+        ws_desc = f"{repo_choice} ({WORKTREE_LABEL})"
 
-    if mode not in (PLAN_FIRST_LABEL, DIRECT_LABEL):
-        raise ValueError(f"Invalid execution mode: {mode!r}")
-    BOARD.add_label(task.id, mode, LABEL_COLORS[mode])
-    if orchestrator:
-        BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
-        return f"{ws_desc} · {mode} · {ORCHESTRATOR_LABEL}"
-    return f"{ws_desc} · {mode}"
+    task = reconcile_default_labels(task)
+    mode = execution_mode_of(task)
+    orch = f" · {ORCHESTRATOR_LABEL}" if is_orchestrator(task) else ""
+    return f"{ws_desc} · {mode}{orch}"
 
 
 def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
@@ -1390,6 +1416,7 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
     chosen_ws = workspace_mode_of(task)
     chosen_mode = execution_mode_of(task)
     chosen_orch = is_orchestrator(task)
+    just_do_it = False
     changed = False
 
     for text in pending:
@@ -1400,8 +1427,8 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
                 chosen_ws, chosen_repo, recognized = SCRATCH_LABEL, None, recognized + 1
             elif tok == WORKTREE_LABEL:
                 chosen_ws, recognized = WORKTREE_LABEL, recognized + 1
-            elif tok in (INPLACE_LABEL, "inplace"):
-                chosen_ws, recognized = INPLACE_LABEL, recognized + 1
+            elif tok in (JUST_DO_IT_LABEL, "jdi"):
+                just_do_it, chosen_mode, chosen_orch, recognized = True, DIRECT_LABEL, False, recognized + 1
             elif tok in (PLAN_FIRST_LABEL.lower(), "plan", "plan-only", "spec"):
                 chosen_mode, recognized = PLAN_FIRST_LABEL, recognized + 1
             elif tok in (DIRECT_LABEL, "implement", "code", "now"):
@@ -1422,6 +1449,8 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
             remaining.append(text)
 
     if changed:
+        if just_do_it:
+            chosen_ws = WORKTREE_LABEL if chosen_repo else SCRATCH_LABEL
         if chosen_ws == SCRATCH_LABEL:
             BOARD.remove_labels(
                 task,
@@ -1447,6 +1476,8 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
             BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
         if chosen_orch:
             BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
+        else:
+            BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
         log.info(
             "task %s: applied intake reply (repo=%s ws=%s mode=%s orchestrator=%s)",
             task.id,
@@ -1481,8 +1512,6 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
         repos = discover_repos()
         cur_repo, _ = resolve_repo(task)
         cur_ws = workspace_mode_of(task)
-        cur_mode = execution_mode_of(task) or PLAN_FIRST_LABEL
-        cur_orch = is_orchestrator(task)
 
         if cur_ws == SCRATCH_LABEL:
             default_repo = ""
@@ -1490,7 +1519,6 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             default_repo = cur_repo
         else:
             default_repo = _guess_repo_from_text(task, repos) or ""
-        default_ws = cur_ws if cur_ws in (WORKTREE_LABEL, INPLACE_LABEL) else WORKTREE_LABEL
 
         repo_opts = [
             f'<option value=""{" selected" if not default_repo else ""}>None — new standalone scratch folder</option>'
@@ -1501,27 +1529,6 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
                 f'<option value="{html.escape(rname)}"{sel}>{html.escape(rname)} ({html.escape(str(rpath))})</option>'
             )
 
-        ws_radios = []
-        for kind, desc in [
-            (WORKTREE_LABEL, "<strong>Isolated git worktree</strong> <small>(new branch, safe for parallel cards)</small>"),
-            (INPLACE_LABEL, "<strong>In-place</strong> <small>(directly inside the repo directory)</small>"),
-        ]:
-            chk = " checked" if kind == default_ws else ""
-            ws_radios.append(
-                f'<label style="display:block;margin:.45rem 0"><input type="radio" name="ws_kind" value="{kind}"{chk}> {desc}</label>'
-            )
-
-        mode_radios = []
-        for mval, mdesc in [
-            (PLAN_FIRST_LABEL, "<strong>Plan first</strong> <small>(explore, write spec &amp; numbered Q&amp;A, wait for <code>do it</code>)</small>"),
-            (DIRECT_LABEL, "<strong>Implement directly</strong> <small>(start coding immediately)</small>"),
-        ]:
-            chk = " checked" if mval == cur_mode else ""
-            mode_radios.append(
-                f'<label style="display:block;margin:.45rem 0"><input type="radio" name="mode" value="{mval}"{chk}> {mdesc}</label>'
-            )
-
-        orch_chk = " checked" if cur_orch else ""
         body = (
             f"<p><strong>{html.escape(task.title)}</strong></p>"
             '<form method="post">'
@@ -1533,22 +1540,10 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             '<input id="custom_path" name="custom_path" placeholder="Or custom git repo path (optional)" '
             'style="width:100%;box-sizing:border-box;margin-top:.55rem;padding:.45rem;border-radius:6px;background:#11141c;color:#e6e6e6;border:1px solid #3c4359">'
             "</fieldset>"
-            '<fieldset id="ws_box" style="border:1px solid #3c4359;border-radius:8px;padding:.8rem 1rem;margin-bottom:1rem">'
-            "<legend>Repo Workspace Mode</legend>"
-            + "".join(ws_radios)
-            + "</fieldset>"
-            '<fieldset style="border:1px solid #3c4359;border-radius:8px;padding:.8rem 1rem;margin-bottom:1rem">'
-            "<legend>Execution Mode</legend>"
-            + "".join(mode_radios)
-            + f'<hr style="border:0;border-top:1px solid #3c4359;margin:.65rem 0">'
-            + f'<label style="display:block;margin:.45rem 0"><input type="checkbox" name="orchestrator" value="1"{orch_chk}> '
-            + "<strong>Orchestrator mode</strong> <small>(act as coordinator; delegate coding &amp; review to subagents)</small></label>"
-            + "</fieldset>"
+            f'<p><small><code>{html.escape(PLAN_FIRST_LABEL)}</code> + <code>{html.escape(ORCHESTRATOR_LABEL)}</code> run by default. '
+            f'Attach <code>{html.escape(JUST_DO_IT_LABEL)}</code> to the card for <code>{html.escape(DIRECT_LABEL)}</code> with no orchestrator.</small></p>'
             + f'<button type="submit">Save &amp; Start {html.escape(AGENT.name.capitalize())}</button>'
             "</form>"
-            '<script>const r=document.getElementById("repo"),c=document.getElementById("custom_path"),b=document.getElementById("ws_box");'
-            'function sync(){const on=!!(r.value||c.value.trim());b.style.opacity=on?"1":".4";b.disabled=!on;}'
-            'r.addEventListener("change",sync);c.addEventListener("input",sync);sync();</script>'
             + back
         )
         return 200, access_page(f"Configure card #{task.index or task.id}", body)
@@ -1559,9 +1554,6 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             task,
             form.get("repo", ""),
             form.get("custom_path", ""),
-            form.get("ws_kind", WORKTREE_LABEL),
-            form.get("mode", ""),
-            orchestrator=form.get("orchestrator") == "1",
         )
     except ValueError as e:
         return 400, access_page("Invalid selection", f"<p>{html.escape(str(e))}</p>" + back)
@@ -1771,14 +1763,19 @@ def handle(task_id: str) -> None:
                     notify(
                         task,
                         "⚙️ Configure new card",
-                        "Choose worktree/in-place/scratch and plan-first/direct before starting.",
+                        "Pick a target repo or scratch before starting.",
                     )
                     log.info("task %s: posted intake prompt (0 tokens)", task_id)
                 return
+        task = reconcile_default_labels(task)
 
     plan_only = is_plan_first(task)
     if not new_session and plan_only and pending and any(PLAN_APPROVE_RE.match(p) for p in pending):
         BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
+        try:
+            BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
+        except Exception:
+            log.warning("task %s: adding %s label on plan approval failed", task_id, DIRECT_LABEL, exc_info=True)
         task = BOARD.get_task(task_id)
         plan_only = False
         pending = pending + [
