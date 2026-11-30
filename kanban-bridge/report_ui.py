@@ -699,6 +699,23 @@ def render_report_page(
   .att-card {{ margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .5rem; }}
   .att-card img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
   .att-card figcaption {{ font-size: .8rem; color: var(--muted); margin-top: .35rem; word-break: break-word; }}
+  /* Click-to-zoom lightbox for embedded diagrams / mermaid / attachment images. */
+  .diagram-img, .mermaid-wrap svg, .att-card img {{ cursor: zoom-in; }}
+  .diagram-img:hover, .mermaid-wrap svg:hover, .att-card img:hover {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+  #lightbox {{ position: fixed; inset: 0; z-index: 1000; display: none; overflow: hidden;
+               background: rgba(5, 7, 12, .9); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); touch-action: none; }}
+  #lightbox.open {{ display: block; }}
+  #lightbox-stage {{ position: absolute; inset: 0; display: grid; place-items: center; cursor: grab; }}
+  #lightbox-stage.dragging {{ cursor: grabbing; }}
+  #lightbox-stage img, #lightbox-stage svg {{ max-width: 92vw; max-height: 88vh; transform-origin: center center;
+               user-select: none; -webkit-user-drag: none; background: #fff; border-radius: 8px; }}
+  #lightbox-close {{ position: absolute; top: 1rem; right: 1.2rem; z-index: 2; font-size: 1.5rem; line-height: 1;
+               width: 2.6rem; height: 2.6rem; padding: 0; color: #fff; cursor: pointer; border-radius: 50%;
+               background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .28); }}
+  #lightbox-close:hover {{ background: rgba(255, 255, 255, .24); }}
+  #lightbox-hint {{ position: absolute; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 2;
+               color: #cbd4ea; font-size: .82rem; padding: .35rem .8rem; border-radius: 999px;
+               background: rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }}
 </style>
 </head>
 <body>
@@ -724,7 +741,95 @@ def render_report_page(
       await mermaid.run({{ querySelector: '.mermaid' }});
     }} catch (_) {{ /* offline fallback: raw <pre class="mermaid"> stays visible */ }}
   }}
+
+  // ---- click-to-zoom lightbox for diagrams & attachment images ----
+  (() => {{
+    const overlay = document.getElementById('lightbox');
+    const stage = document.getElementById('lightbox-stage');
+    if (!overlay || !stage) return;
+    const hitSelector = '.diagram-img, .mermaid-wrap svg, .att-card img';
+    let scale = 1, tx = 0, ty = 0, dragging = false, moved = false, startX = 0, startY = 0;
+
+    const apply = () => {{
+      stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    }};
+    const open = (node) => {{
+      stage.replaceChildren();
+      if (node.tagName && node.tagName.toLowerCase() === 'svg') {{
+        stage.appendChild(node.cloneNode(true));
+      }} else {{
+        const img = document.createElement('img');
+        img.src = node.currentSrc || node.src;   // read the clicked node's own src
+        img.alt = node.alt || 'diagram';
+        stage.appendChild(img);
+      }}
+      scale = 1; tx = 0; ty = 0; apply();
+      overlay.classList.add('open');
+    }};
+    const close = () => {{
+      overlay.classList.remove('open');
+      stage.replaceChildren();
+    }};
+
+    // Delegated on document: mermaid SVGs and re-rendered content need no rebinding.
+    document.addEventListener('click', (e) => {{
+      const hit = e.target.closest ? e.target.closest(hitSelector) : null;
+      if (hit && !overlay.contains(hit)) {{
+        e.preventDefault();   // don't follow the attachment <a> wrapper
+        e.stopPropagation();
+        open(hit);
+        return;
+      }}
+      if (overlay.classList.contains('open') && (e.target === overlay || e.target === stage)) {{
+        close();
+      }}
+    }}, true);
+
+    document.addEventListener('keydown', (e) => {{
+      if (e.key === 'Escape' && overlay.classList.contains('open')) close();
+    }});
+
+    overlay.addEventListener('click', (e) => {{
+      if (e.target.closest && e.target.closest('#lightbox-close')) close();
+    }});
+
+    overlay.addEventListener('wheel', (e) => {{
+      if (!overlay.classList.contains('open')) return;
+      e.preventDefault();
+      scale = Math.min(8, Math.max(.2, scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+      apply();
+    }}, {{ passive: false }});
+
+    stage.addEventListener('click', (e) => {{
+      if (!overlay.classList.contains('open')) return;
+      if (moved) {{ moved = false; return; }}   // a pan, not a tap
+      scale = scale > 1.05 ? 1 : 2;             // fit <-> ~2x
+      tx = 0; ty = 0; apply();
+    }});
+
+    stage.addEventListener('mousedown', (e) => {{
+      dragging = true; moved = false;
+      startX = e.clientX - tx; startY = e.clientY - ty;
+      stage.classList.add('dragging');
+      e.preventDefault();
+    }});
+    window.addEventListener('mousemove', (e) => {{
+      if (!dragging) return;
+      tx = e.clientX - startX; ty = e.clientY - startY;
+      if (Math.abs(tx) > 3 || Math.abs(ty) > 3) moved = true;
+      apply();
+    }});
+    window.addEventListener('mouseup', () => {{
+      dragging = false;
+      stage.classList.remove('dragging');
+    }});
+  }})();
 </script>
+<div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Diagram viewer">
+  <button id="lightbox-close" type="button" aria-label="Close">&times;</button>
+  <div id="lightbox-stage"></div>
+  <div id="lightbox-hint">Scroll to zoom · drag to pan · Esc to close</div>
+</div>
 {close_script}
 </body>
 </html>"""
