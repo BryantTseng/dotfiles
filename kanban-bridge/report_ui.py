@@ -223,6 +223,9 @@ _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 # content cannot break out of the element the way inline SVG could.
 _MAX_DIAGRAM_BYTES = 2 * 1024 * 1024
 _SVG_LOCAL_ATTR_RE = re.compile(r"on\w+", re.I)
+_SVG_NS = "http://www.w3.org/2000/svg"
+# Element local names removed (with their subtrees) from the payload.
+_DROP_SVG_TAGS = ("script", "foreignobject")
 
 
 def _local_name(name: str) -> str:
@@ -230,13 +233,28 @@ def _local_name(name: str) -> str:
     return name.rsplit("}", 1)[-1] if isinstance(name, str) else ""
 
 
-def _harden_svg_tree(root: ET.Element) -> None:
-    """Defense-in-depth: drop event-handler and non-``#fragment`` URL attributes.
+def _ensure_svg_namespace(root: ET.Element) -> None:
+    """Namespace a bare SVG tree so it renders when loaded through ``<img>``.
 
-    The ``<img>`` sandbox already blocks script execution; this only ensures the
-    serialized markup cannot carry an obvious active payload if it is ever
-    reused outside that context. Geometry / ``style`` / presentation attributes
-    are left intact.
+    XML parsed without ``xmlns`` yields elements in no namespace; browsers may
+    then render the image blank. Rewrite un-namespaced tags into the SVG
+    namespace (the default namespace is registered, so serialization emits
+    ``<svg xmlns="…">`` rather than an ``ns0:`` prefix).
+    """
+    for el in root.iter():
+        tag = el.tag
+        if isinstance(tag, str) and not tag.startswith("{"):
+            el.tag = f"{{{_SVG_NS}}}{tag}"
+
+
+def _harden_svg_tree(root: ET.Element) -> None:
+    """Defense-in-depth: drop active content from the serialized markup.
+
+    Removes ``<script>`` / ``<foreignObject>`` elements (with their subtrees),
+    event-handler attributes, and any ``href``/``src`` that is not a bare
+    ``#fragment``. The ``<img>`` sandbox already blocks script execution; this
+    only ensures the payload cannot carry an obvious active payload if reused
+    elsewhere. Geometry / ``style`` / presentation attributes are left intact.
     """
     for el in root.iter():
         for name in list(el.attrib):
@@ -249,6 +267,10 @@ def _harden_svg_tree(root: ET.Element) -> None:
                 value = re.sub(r"[\x00-\x20]+", "", value)
                 if not value.startswith("#"):
                     del el.attrib[name]
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if _local_name(child.tag).lower() in _DROP_SVG_TAGS:
+                parent.remove(child)
 
 
 def _diagram_img_src(text: str) -> str | None:
@@ -257,8 +279,8 @@ def _diagram_img_src(text: str) -> str | None:
     The block is parsed as strict XML (not HTML), so markup trailing the
     ``<svg>`` root, foreign-content breakout, and malformed input are all
     rejected. Returns ``None`` when the input is too large, has no SVG element,
-    is not well-formed XML, or has a non-``svg`` root, so the caller can fall
-    back to escaped code.
+    is not well-formed XML, nests too deeply, or has a non-``svg`` root, so the
+    caller can fall back to escaped code.
     """
     if len(text) > _MAX_DIAGRAM_BYTES:
         return None
@@ -274,12 +296,13 @@ def _diagram_img_src(text: str) -> str | None:
     candidate = text[start.start():end] + tail.group(0)
     try:
         root = ET.fromstring(candidate)
-    except ET.ParseError:
+        if _local_name(root.tag).lower() != "svg":
+            return None
+        _ensure_svg_namespace(root)
+        _harden_svg_tree(root)
+        svg_bytes = ET.tostring(root, encoding="utf-8")
+    except (ET.ParseError, RecursionError):
         return None
-    if _local_name(root.tag).lower() != "svg":
-        return None
-    _harden_svg_tree(root)
-    svg_bytes = ET.tostring(root, encoding="utf-8")
     return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
 
 

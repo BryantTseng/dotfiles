@@ -211,6 +211,38 @@ class ReportUiTests(unittest.TestCase):
         huge = "<svg>" + "x" * (2 * 1024 * 1024) + "</svg>"
         self.assertIsNone(report_ui._diagram_img_src(huge))
 
+    def test_diagram_img_src_adds_svg_namespace_when_missing(self):
+        src = report_ui._diagram_img_src('<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>')
+        self.assertIsNotNone(src)
+        decoded = self._decode_svg(src)
+        self.assertIn('xmlns="http://www.w3.org/2000/svg"', decoded)
+        self.assertIn("<svg", decoded)
+        self.assertNotIn("ns0:", decoded)
+
+    def test_diagram_payload_strips_script_and_foreignobject(self):
+        raw = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            "<script>alert(1)</script>"
+            '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>'
+            '<rect width="4" height="4"/></svg>'
+        )
+        src = report_ui._diagram_img_src(raw)
+        self.assertIsNotNone(src)
+        decoded = self._decode_svg(src).lower()
+        self.assertNotIn("<script", decoded)
+        self.assertNotIn("foreignobject", decoded)
+        self.assertIn("rect", decoded)
+
+    def test_diagram_fence_handles_deep_nesting_without_crashing(self):
+        depth = 6000
+        raw = "<svg>" + "<g>" * depth + "<rect/>" + "</g>" * depth + "</svg>"
+        self.assertIsNone(report_ui._diagram_img_src(raw))
+        out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+        # Must not raise; deep nesting falls back to escaped code (or inlines).
+        self.assertTrue('<div class="diagram-wrap">' in out or "<pre><code" in out)
+        self.assertNotIn("<script", out)
+        self.assertNotIn("onload=", out)
+
     def test_diagram_fence_regressions_still_hold(self):
         single = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect/></svg>'
         out_single = report_ui.markdown_to_html(f"```svg\n{single}\n```\n")
