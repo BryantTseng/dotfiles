@@ -211,7 +211,7 @@ _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
 # Inline-SVG sanitizing regexes (fenced ```svg / ```diagram-design blocks).
-_SVG_TOKEN_RE = re.compile(r"<svg\b[^>]*>|</svg\s*>", re.I)
+_SVG_TOKEN_RE = re.compile(r"<svg\b[^>]*>|</svg\b[^>]*>", re.I)
 _SVG_SCRIPT_RE = re.compile(r"<script\b.*?</script\s*>", re.I | re.S)
 _SVG_FOREIGNOBJECT_RE = re.compile(r"<foreignObject\b.*?</foreignObject\s*>", re.I | re.S)
 # Event handlers: the attribute name may be preceded by whitespace, ``/`` or the

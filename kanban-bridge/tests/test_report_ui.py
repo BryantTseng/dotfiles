@@ -207,6 +207,34 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("<pre><code", out_bad)
         self.assertNotIn("diagram-wrap", out_bad)
 
+    def test_extract_first_svg_matches_all_end_tag_forms(self):
+        # </svg/>, </svg />, </svg foo="x"> and </svg\t> are all valid end tags;
+        # trailing HTML after them must not be inlined.
+        variants = (
+            '<svg><rect></svg/><form action="https://evil.example"><input name=pw></form></svg>',
+            '<svg><rect></svg /><style>body{display:none}</style></svg>',
+            '<svg><rect></svg foo="x"><style>body{display:none}</style></svg>',
+            '<svg><rect></svg\t><style>body{display:none}</style></svg>',
+        )
+        for raw in variants:
+            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            self.assertNotIn("<form", out, raw)
+            self.assertNotIn("action=", out, raw)
+            self.assertNotIn("<input", out, raw)
+            self.assertNotIn("<style", out, raw)
+            self.assertNotIn("body{", out, raw)
+
+    def test_extract_first_svg_regressions_still_hold(self):
+        single = '<svg viewBox="0 0 4 4"><rect/></svg>'
+        self.assertIn('<div class="diagram-wrap">', report_ui.markdown_to_html(f"```svg\n{single}\n```\n"))
+        nested = '<svg viewBox="0 0 4 4"><svg><rect/></svg><circle/></svg>'
+        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out_nested)
+        self.assertEqual(out_nested.count("<svg"), 2)
+        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
+        self.assertIn("<pre><code", out_bad)
+        self.assertNotIn("diagram-wrap", out_bad)
+
     def test_svg_sanitizer_closes_url_attribute_bypass(self):
         # `/`, `"` and tag-start are valid attribute separators; entity-encoded
         # schemes must not survive, and only `#fragment` URLs may be kept.
