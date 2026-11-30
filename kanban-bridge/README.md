@@ -76,7 +76,7 @@ kanban-bridge/
 ### Prerequisites
 - Linux (tested on EndeavourOS / Arch with COSMIC desktop)
 - `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3`, `openssl`, `notify-send`
-- Optional CLIs for approved access grants: `gh`, `aws`, `az`
+- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `BRIDGE_TOOLS` in `~/.config/kanban-bridge/env` to limit which ones this machine offers (unset = all available).
 
 ### Step 1 — Rootless Docker Host Loopback (if using Rootless Docker)
 On rootless Docker (`rootlesskit`), `planka` runs with `network_mode: host` (bound strictly to `HOST=127.0.0.1` and `PORT=3000`) so it can POST webhooks to `http://127.0.0.1:8787/planka` reliably even offline or across Wi-Fi changes.
