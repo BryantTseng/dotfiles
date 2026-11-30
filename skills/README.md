@@ -51,3 +51,36 @@ Step-by-step instructions for the agent...
     ```
 - **Claude Code**:
   - Symlink to `~/.claude/skills/<skill-name>` or `~/.claude/commands/`
+
+## Vendored skills & updates
+
+Some shared skills are **vendored** (copied verbatim) from an upstream project
+rather than added by hand. They live under `skills/shared/<skill>/` and are
+plain git-tracked files — **not** git submodules — so `git clone` of this repo
+already includes them.
+
+### `diagram-design`
+
+`skills/shared/diagram-design/` is vendored from
+[`cathrynlavery/diagram-design`](https://github.com/cathrynlavery/diagram-design)
+(MIT). It is an agent skill for generating branded architecture, flow, chart,
+and diagram HTML/SVG assets. The vendored content is kept byte-for-byte
+identical to upstream, including its `LICENSE` and `assets/example-*.html`.
+
+The exact upstream pin (repo, ref, commit SHA, skill version, vendoring date,
+file count, and aggregate `content_sha256`) is recorded in
+`skills/shared/diagram-design/VENDORED.json`.
+
+Check whether the pinned copy is current:
+
+```sh
+python3 skills/shared/diagram-design/scripts/check_upstream.py
+```
+
+It prints `up to date` (exit 0), `UPDATE AVAILABLE` with a compare URL (exit 1),
+or a non-fatal warning if the network/API is unavailable (exit 0). To verify the
+local files still match the recorded aggregate hash:
+
+```sh
+python3 skills/shared/diagram-design/scripts/check_upstream.py --verify
+```
