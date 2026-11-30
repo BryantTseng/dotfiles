@@ -46,6 +46,7 @@ HEX_TO_PLANKA_COLOR = {
     "fb8c00": "pumpkin-orange",  # in-place
     "43a047": "sunny-grass",     # direct
     "00acc1": "turquoise-sea",   # model:*
+    "ad1457": "pink-tulip",      # just-do-it
 }
 
 

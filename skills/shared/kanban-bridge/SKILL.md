@@ -16,10 +16,11 @@ description: >-
 ## Critical Safety Rules
 
 1. **Always ask before creating/triggering cards:** Whenever the user asks you to create a kanban card (and didn't already specify these), explicitly ask:
-   - **Workspace mode:** existing repo (`--repo clerk` / `--repo dotfiles`) in **`--workspace worktree`** *(isolated branch, safe for parallel cards)* vs. **`--workspace in-place`** *(directly in repo)*, or **`--workspace scratch`** *(standalone folder)*?
-   - **Execution mode:** **`--plan-first`** *(explore, write spec & numbered Q&A before coding)* or **`--direct`** *(implement immediately)*?
+   - **Workspace mode:** existing repo (`--repo clerk` / `--repo dotfiles`) in **`--workspace worktree`** *(isolated branch, safe for parallel cards, the default)* or **`--workspace scratch`** *(standalone folder)*?
+   - **Execution mode:** **`--plan-first`** *(the default: explore, write spec & numbered Q&A before coding)*, **`--direct`** *(implement immediately, orchestrator still on)*, or **`--just-do-it`** *(the only escape hatch: direct + worktree + orchestrator off)*?
    - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
-2. **Trigger label starts real runs:** Adding the configured trigger label (`BRIDGE_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). If workspace or mode labels are missing, the bridge posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) on the card and waits in **Need Action** before spending any agent tokens. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
+   New cards default to `plan-first` + `orchestrator`, so pass `--just-do-it` only when the user explicitly wants to skip planning and delegation.
+2. **Trigger label starts real runs:** Adding the configured trigger label (`BRIDGE_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). New cards default to `plan-first` + `orchestrator` and infer their workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/kanban.py edit` preserves whichever marker exists automatically).
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools enabled by `BRIDGE_TOOLS` and available on this host are offered (see **Access Tools** below).
 5. **Never print secrets:** `~/.config/kanban-bridge/env` and `~/.config/kanban-bridge/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents.
@@ -47,12 +48,15 @@ $KANBAN create "Task title" --desc "Details..." --list "To-Do"
 # Create a repo-backed, plan-first card (isolated git worktree of clerk, spec/Q&A before coding)
 $KANBAN create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --plan-first
 
+# Create a card with the defaults (plan-first + orchestrator; worktree inferred from the board)
+$KANBAN create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
+
 # Create an orchestrator card (agent acts as coordinator, delegating coding & review to subagents)
 $KANBAN create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --direct --orchestrator
 
-# Create an in-place or standalone scratch card implementing directly
-$KANBAN create "Quick fix" --desc "Details..." --list "To-Do" --repo clerk --workspace in-place --direct
-$KANBAN create "Scratch note" --desc "Details..." --list "To-Do" --workspace scratch --direct
+# Create a just-do-it card (the only escape hatch: direct + worktree + orchestrator off)
+$KANBAN create "Quick fix" --desc "Details..." --list "To-Do" --repo clerk --just-do-it
+$KANBAN create "Scratch note" --desc "Details..." --list "To-Do" --workspace scratch --just-do-it
 
 # Create AND immediately start an agy run (ONLY when user explicitly asks!)
 $KANBAN create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --plan-first --trigger
@@ -105,8 +109,8 @@ $KANBAN delete <card_id>
 - **Task repos & worktrees:**
   - Dedicated bridge repos dir: `~/workspace/kanban-bridge/repos/<name>` (auto-discovered via `BRIDGE_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
-  - Repo-backed cards (`repo:<name>` + `worktree` or `in-place`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `kanban/<id-tail>-<slug>` with shared `CARGO_TARGET_DIR` (clean up after PR merge with `git -C ~/workspace/kanban-bridge/repos/<repo> worktree remove <path>`).
-- **Plan-first workflow:** Attach `plan-first` to run spec/Q&A first without modifying production code; replying `do it` / `proceed` automatically removes `plan-first` and unlocks implementation.
+  - Repo-backed cards (`repo:<name>` + `worktree`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `kanban/<id-tail>-<slug>` with shared `CARGO_TARGET_DIR` (clean up after PR merge with `git -C ~/workspace/kanban-bridge/repos/<repo> worktree remove <path>`). Legacy `in-place` cards still run directly inside the repo.
+- **Plan-first workflow:** Every new card runs `plan-first` + `orchestrator` by default; replying `do it` / `proceed` automatically swaps `plan-first` for `direct` and unlocks implementation while keeping the orchestrator on. Attach `just-do-it` to skip planning and delegation entirely.
 - **Live Task Lists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands (`agy`), and `Agent`/`Task`/`TodoWrite` calls (`claude`) automatically stream live into a native `Subagents & Tasks` checklist on the card (`showOnFrontOfCard: true`) and check off when finished.
 - **Two-Way Card Attachments:** Card attachments are auto-downloaded into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card as `Agy`.
 - **Host audit logs:** `~/.local/share/kanban-bridge/logs/<conversation-id>.jsonl`

@@ -1436,12 +1436,15 @@ class TestOrchestratorMode(unittest.TestCase):
         import bridge
 
         plain = Task(id="1", title="Normal task", labels=[Label(id="l1", title="direct")])
+        jdi = Task(id="3", title="Quick job", labels=[Label(id="l1", title="direct"), Label(id="l3", title="just-do-it")])
         orch = Task(
             id="2",
             title="Big refactor",
-            labels=[Label(id="l1", title="direct"), Label(id="l2", title="Orchestrator")],
+            labels=[Label(id="l1", title="direct"), Label(id="l2", title="orchestrator")],
         )
-        self.assertFalse(bridge.is_orchestrator(plain))
+        # Orchestrator is ON by default; only `just-do-it` turns it off.
+        self.assertTrue(bridge.is_orchestrator(plain))
+        self.assertFalse(bridge.is_orchestrator(jdi))
         self.assertTrue(bridge.is_orchestrator(orch))
         self.assertEqual(bridge._default_orchestrator_model("agy", {}), "gemini-pro-orchestrator-neon")
         self.assertIsNone(bridge._default_orchestrator_model("claude", {}))
