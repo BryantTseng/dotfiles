@@ -401,5 +401,63 @@ class ReportUiTests(unittest.TestCase):
         self.assertGreater(out.index("Open Full Report"), out.rfind("~~~"))
 
 
+    def test_report_page_includes_lightbox_overlay_css_and_js(self):
+        page = report_ui.render_report_page(
+            {
+                "task_id": "t9",
+                "title": "Zoom me",
+                "status": "DONE",
+                "raw_markdown": "## TL;DR\nDone.",
+                "questions": [],
+            },
+            card_url="http://localhost:3000/cards/t9",
+            still_open=True,
+        )
+        # Overlay markup (id/class/role) + hint line.
+        self.assertIn('id="lightbox"', page)
+        self.assertIn('class="lightbox"', page)
+        self.assertIn('role="dialog"', page)
+        self.assertIn('id="lightbox-stage"', page)
+        self.assertIn('id="lightbox-close"', page)
+        self.assertIn('id="lightbox-hint"', page)
+        self.assertIn("Scroll to zoom", page)
+        self.assertIn("Esc to close", page)
+        # CSS block wiring.
+        self.assertIn("#lightbox {", page)
+        self.assertIn("#lightbox.open", page)
+        self.assertIn("#lightbox-stage img", page)
+        self.assertIn("cursor: zoom-in", page)
+        # Delegated JS wiring, selector and Escape/close handlers.
+        self.assertIn(".diagram-img, .mermaid-wrap svg, .att-card img", page)
+        self.assertIn("addEventListener('keydown'", page)
+        self.assertIn("=== 'Escape'", page)
+        self.assertIn("wheel", page)
+        # Existing mermaid + close behaviour preserved.
+        self.assertIn("mermaid.initialize", page)
+
+    def test_report_page_renders_diagram_design_block_as_img(self):
+        md = (
+            "Here is a diagram:\n\n"
+            "```diagram-design\n"
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">'
+            '<rect width="20" height="20"/></svg>\n'
+            "```\n"
+        )
+        page = report_ui.render_report_page(
+            {
+                "task_id": "t10",
+                "title": "Diagram card",
+                "status": "DONE",
+                "raw_markdown": md,
+                "questions": [],
+            },
+            card_url="http://localhost:3000/cards/t10",
+            still_open=True,
+        )
+        self.assertIn('<div class="diagram-wrap">', page)
+        self.assertIn('class="diagram-img"', page)
+        self.assertIn("data:image/svg+xml;base64,", page)
+
+
 if __name__ == "__main__":
     unittest.main()
