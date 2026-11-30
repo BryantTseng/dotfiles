@@ -178,12 +178,48 @@ class ReportUiTests(unittest.TestCase):
         # Unterminated script tag is gone.
         self.assertNotIn("<script", report_ui._sanitize_inline_svg(d3))
 
+    def test_svg_sanitizer_closes_url_attribute_bypass(self):
+        # `/`, `"` and tag-start are valid attribute separators; entity-encoded
+        # schemes must not survive, and only `#fragment` URLs may be kept.
+        vectors = (
+            '<svg><a/href="&#106;avascript:alert(1)"><text>click</text></a></svg>',
+            '<svg><a/href="&#x6a;avascript:alert(1)"><text>click</text></a></svg>',
+            '<svg><image/xlink:href="&#106;avascript:alert(1)"/></svg>',
+            '<svg><use/href="&#106;avascript:alert(1)"/></svg>',
+            '<svg x="y"href="&#106;avascript:alert(1)"/></svg>',
+            '<svg><a/href="data:text/html,<script>alert(1)</script>">x</a></svg>',
+        )
+        bad_tokens = (
+            "<script",
+            "onload=",
+            "onclick=",
+            "javascript:",
+            "data:text/html",
+            "@import",
+            "url(http",
+        )
+        for raw in vectors:
+            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            for token in bad_tokens:
+                self.assertNotIn(token, out, f"{token!r} leaked from {raw!r}")
+
+        # The click vector must not keep a decodable dangerous href.
+        sanitized_click = report_ui._sanitize_inline_svg(vectors[0]).lower()
+        self.assertNotIn("href", sanitized_click)
+        self.assertNotIn("javascript", sanitized_click)
+        # An internal fragment reference is preserved and considered safe.
+        normal = '<svg><use href="#clip"/></svg>'
+        self.assertTrue(report_ui._svg_is_safe(report_ui._sanitize_inline_svg(normal)))
+        self.assertIn('href="#clip"', report_ui._sanitize_inline_svg(normal))
+
     def test_svg_is_safe_flags_dangerous_patterns(self):
         for bad in (
             '<svg><script>alert(1)</script></svg>',
             '<svg/onload=alert(1)></svg>',
             '<svg onerror="x()"></svg>',
             '<svg><a href="javascript:alert(1)"/></svg>',
+            '<svg><a href="&#106;avascript:alert(1)"/></svg>',
+            '<svg><a href="data:text/html,<script>x</script>"/></svg>',
             '<svg><foreignObject><div/></foreignObject></svg>',
             "<svg><style>@import 'x.css';</style></svg>",
             "<svg><style>rect{fill:url(http://evil.example/x)}</style></svg>",

@@ -217,25 +217,33 @@ _SVG_FOREIGNOBJECT_RE = re.compile(r"<foreignObject\b.*?</foreignObject\s*>", re
 # Event handlers: the attribute name may be preceded by whitespace, ``/`` or the
 # tag start (``<``); the negative lookbehind avoids matching ``data-onload`` etc.
 _SVG_EVENT_RE = re.compile(r"(?<![-\w])on\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
-_SVG_URL_ATTR_RE = re.compile(r"\s(?:href|xlink:href|src)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+# Attribute separator may be whitespace, ``/``, ``"`` or the tag start; the
+# lookbehind keeps ``xlink:href``/``href``/``src`` distinct from longer names.
+# ``xlink:href`` is listed first so it is matched whole rather than as ``href``.
+_SVG_URL_ATTR_RE = re.compile(r"(?<![\w-])(?:xlink:href|href|src)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 _SVG_CSS_IMPORT_RE = re.compile(r"@import[^;]*;?", re.I)
 _SVG_CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^)'\"]*)\1\s*\)", re.I)
 
-# Fail-closed safety net: any of these remaining in the sanitized SVG means the
-# markup is not trustworthy and must be rendered as escaped code instead.
-_SVG_UNSAFE_PATTERNS = (
-    re.compile(r"<\s*script", re.I),
-    re.compile(r"(?<![-\w])on\w+\s*=", re.I),
-    re.compile(r"javascript:", re.I),
-    re.compile(r"<\s*foreignObject", re.I),
-    re.compile(r"@import", re.I),
-    re.compile(r"url\(\s*['\"]?(?!#)", re.I),
-)
-
-
+# Fail-closed safety net: probes are entity-decoded and whitespace/control
+# stripped before scanning, so encoded schemes cannot slip past the guard.
 def _svg_is_safe(svg: str) -> bool:
     """Return ``True`` only when ``svg`` contains no known active content."""
-    return not any(p.search(svg) for p in _SVG_UNSAFE_PATTERNS)
+    probe = re.sub(r"[\x00-\x20]+", "", html.unescape(svg)).lower()
+    if "<script" in probe:
+        return False
+    if re.search(r"on\w+\s*=", probe):
+        return False
+    if "javascript:" in probe:
+        return False
+    if "data:text/html" in probe:
+        return False
+    if "<foreignobject" in probe:
+        return False
+    if "@import" in probe:
+        return False
+    if re.search(r"url\(['\"]?(?!#)", probe):
+        return False
+    return True
 
 
 def _strip_unsafe_svg_url(m: re.Match) -> str:
