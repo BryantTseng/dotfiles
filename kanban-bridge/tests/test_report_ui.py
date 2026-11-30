@@ -104,6 +104,68 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("<strong>OK</strong>", out)
         self.assertIn('<pre class="mermaid">', out)
 
+    def test_markdown_to_html_inlines_fenced_svg(self):
+        md = (
+            "Look:\n\n"
+            '```svg\n<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>\n```\n'
+        )
+        out = report_ui.markdown_to_html(md)
+        self.assertIn('<div class="diagram-wrap">', out)
+        self.assertIn("<svg", out)
+        self.assertNotIn("<pre><code", out)
+
+    def test_markdown_to_html_diagram_design_extracts_svg(self):
+        doc = (
+            "<!doctype html><html><head><style>body{}</style></head><body>"
+            "<h1>Diagram</h1><script>alert('x')</script>"
+            '<svg width="20" height="20"><rect width="20" height="20"/></svg>'
+            "<p>footer</p></body></html>"
+        )
+        out = report_ui.markdown_to_html(f"```diagram-design\n{doc}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out)
+        self.assertIn("<svg", out)
+        self.assertNotIn("<h1>", out)
+        self.assertNotIn("<script", out)
+        self.assertNotIn("footer", out)
+
+    def test_sanitize_inline_svg_strips_script_and_handlers(self):
+        raw = (
+            '<svg onload="evil()"><script>alert(1)</script>'
+            '<rect width="5" height="5" style="fill:red"/></svg>'
+        )
+        out = report_ui._sanitize_inline_svg(raw)
+        self.assertIn("<svg", out)
+        self.assertNotIn("<script", out)
+        self.assertNotIn("onload", out)
+        self.assertIn('style="fill:red"', out)
+
+    def test_sanitize_inline_svg_strips_external_href(self):
+        raw = (
+            '<svg><image xlink:href="http://evil.example/x.png"/>'
+            '<image src="javascript:alert(1)"/><use href="#local"/></svg>'
+        )
+        out = report_ui._sanitize_inline_svg(raw)
+        self.assertIn("<svg", out)
+        self.assertNotIn("http://evil.example", out)
+        self.assertNotIn("xlink:href", out)
+        self.assertNotIn("javascript:", out)
+        self.assertIn('href="#local"', out)
+
+    def test_sanitize_inline_svg_returns_empty_without_svg(self):
+        self.assertEqual(report_ui._sanitize_inline_svg("no svg here <div>hi</div>"), "")
+
+    def test_markdown_to_html_svg_fence_without_svg_falls_back(self):
+        out = report_ui.markdown_to_html("```svg\nnot really svg <div>hi</div>\n```\n")
+        self.assertIn("<pre><code", out)
+        self.assertNotIn("diagram-wrap", out)
+
+    def test_markdown_to_html_mermaid_and_plain_code_unchanged(self):
+        md = "```mermaid\nflowchart LR\n A-->B\n```\n\n```python\nprint('hi')\n```\n"
+        out = report_ui.markdown_to_html(md)
+        self.assertIn('<pre class="mermaid">', out)
+        self.assertIn('<pre><code class="lang-python">', out)
+        self.assertNotIn("diagram-wrap", out)
+
     def test_format_qa_reply_and_render_report_page(self):
         qs = [
             {

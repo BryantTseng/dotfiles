@@ -210,6 +210,46 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
+# Inline-SVG sanitizing regexes (fenced ```svg / ```diagram-design blocks).
+_SVG_RE = re.compile(r"<svg\b.*</svg\s*>", re.I | re.S)
+_SVG_SCRIPT_RE = re.compile(r"<script\b.*?</script\s*>", re.I | re.S)
+_SVG_FOREIGNOBJECT_RE = re.compile(r"<foreignObject\b.*?</foreignObject\s*>", re.I | re.S)
+_SVG_EVENT_RE = re.compile(r"\son\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+_SVG_URL_ATTR_RE = re.compile(r"\s(?:href|xlink:href|src)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+_SVG_CSS_IMPORT_RE = re.compile(r"@import[^;]*;?", re.I)
+_SVG_CSS_URL_RE = re.compile(r"url\(\s*['\"]?(?:https?:)?//[^)]*\)", re.I)
+
+
+def _strip_unsafe_svg_url(m: re.Match) -> str:
+    """Drop ``href``/``xlink:href``/``src`` attributes pointing at external or ``javascript:`` targets."""
+    value = m.group(1).strip().strip('"').strip("'").strip().lower()
+    if value.startswith(("javascript:", "http:", "https:", "//")):
+        return ""
+    return m.group(0)
+
+
+def _sanitize_inline_svg(text: str) -> str:
+    """Extract the outermost ``<svg>…</svg>`` and strip active/unsafe content.
+
+    Returns the cleaned SVG string, or ``""`` when no SVG is present. Static
+    markup (geometry, ``style=``, ``viewBox``, ``role``/``aria-*``) is kept while
+    scripts, ``foreignObject``, inline event handlers, and external or
+    ``javascript:`` URL references are removed, so fenced SVG/diagram-design
+    blocks can be inlined without allowing script execution.
+    """
+    m = _SVG_RE.search(text)
+    if not m:
+        return ""
+    svg = m.group(0)
+    svg = _SVG_SCRIPT_RE.sub("", svg)
+    svg = _SVG_FOREIGNOBJECT_RE.sub("", svg)
+    svg = _SVG_EVENT_RE.sub("", svg)
+    svg = _SVG_URL_ATTR_RE.sub(_strip_unsafe_svg_url, svg)
+    svg = _SVG_CSS_IMPORT_RE.sub("", svg)
+    svg = _SVG_CSS_URL_RE.sub("", svg)
+    svg = re.sub(r"\n\s*\n\s*\n+", "\n\n", svg)
+    return svg.strip()
+
 
 def _render_inline(text: str) -> str:
     """Escape HTML and render inline code, links, bold, and italic safely."""
@@ -281,6 +321,13 @@ def markdown_to_html(md: str) -> str:
                     f'<pre class="mermaid">{html.escape(code_body)}</pre>'
                     "</div>"
                 )
+            elif lang.lower() in ("svg", "diagram-design"):
+                svg = _sanitize_inline_svg(code_body)
+                if svg:
+                    out.append(f'<div class="diagram-wrap">{svg}</div>')
+                else:
+                    cls = f' class="lang-{html.escape(lang)}"' if lang else ""
+                    out.append(f"<pre><code{cls}>{html.escape(code_body)}</code></pre>")
             else:
                 cls = f' class="lang-{html.escape(lang)}"' if lang else ""
                 out.append(f"<pre><code{cls}>{html.escape(code_body)}</code></pre>")
@@ -586,6 +633,8 @@ def render_report_page(
             padding: .75rem 1rem; border-radius: 10px; margin-bottom: 1rem; }}
   .mermaid-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
+  .diagram-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
+  .diagram-wrap svg {{ max-width: 100%; height: auto; }}
   .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
   .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .85rem; margin-top: .6rem; }}
   .att-card {{ margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .5rem; }}
