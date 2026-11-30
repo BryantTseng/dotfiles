@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,11 +16,16 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ui import (  # noqa: E402
+    _git_worktree_mainrepo,
+    delete_all_task_dirs,
+    delete_task_dir,
     get_pricing_overview,
     list_pricing_models,
     list_recent_logs,
+    list_task_dirs,
     read_editable_settings,
     read_log_tail,
+    task_dir_conflicts_active,
     update_env_file,
 )
 
@@ -134,6 +141,187 @@ class TestUiLogsAndPricing(unittest.TestCase):
             models = list_pricing_models({"OPENROUTER_API_KEY": "sk-or-test"})
 
         self.assertEqual([m["openrouter_id"] for m in models], ["openrouter/deepseek/deepseek-v4.1-flash"])
+
+
+class TestUiTaskDirs(unittest.TestCase):
+    def test_list_task_dirs_reports_sizes_and_totals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            (root / "task-1-abc").mkdir(parents=True)
+            (root / "task-1-abc" / "a.bin").write_bytes(b"x" * 1000)
+            (root / "task-2-def").mkdir()
+            (root / "task-2-def" / "nested").mkdir()
+            (root / "task-2-def" / "nested" / "b.bin").write_bytes(b"y" * 500)
+            (root / "stray.bin").write_bytes(b"z" * 50)
+
+            info = list_task_dirs(root)
+            self.assertTrue(info["exists"])
+            self.assertEqual(info["root"], str(root.resolve()))
+            self.assertEqual(info["count"], 2)
+            self.assertEqual([d["name"] for d in info["dirs"]], ["task-1-abc", "task-2-def"])
+            sizes = {d["name"]: d["size_bytes"] for d in info["dirs"]}
+            self.assertEqual(sizes["task-1-abc"], 1000)
+            self.assertEqual(sizes["task-2-def"], 500)
+            # total = child dirs + root-level regular files
+            self.assertEqual(info["total_bytes"], 1000 + 500 + 50)
+            self.assertTrue(all(d["mtime"] > 0 for d in info["dirs"]))
+
+    def test_list_task_dirs_missing_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "does-not-exist"
+            info = list_task_dirs(missing)
+            self.assertFalse(info["exists"])
+            self.assertEqual(info["count"], 0)
+            self.assertEqual(info["total_bytes"], 0)
+            self.assertEqual(info["dirs"], [])
+
+    def test_delete_task_dir_frees_and_removes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            target = root / "task-9-xyz"
+            target.mkdir(parents=True)
+            (target / "blob.bin").write_bytes(b"a" * 2048)
+
+            result = delete_task_dir(root, "task-9-xyz")
+            self.assertEqual(result["deleted"], "task-9-xyz")
+            self.assertEqual(result["freed_bytes"], 2048)
+            self.assertFalse(target.exists())
+            self.assertTrue(root.is_dir())
+
+    def test_delete_task_dir_rejects_invalid_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            root.mkdir()
+            for bad in ("..", "a/b", "", "  ", "../escape", "/etc", ".hidden"):
+                with self.assertRaises(ValueError):
+                    delete_task_dir(root, bad)
+
+    def test_delete_task_dir_missing_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            root.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                delete_task_dir(root, "task-does-not-exist")
+
+    def test_delete_all_task_dirs_keeps_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            for name, size in (("task-1-a", 10), ("task-2-b", 20)):
+                d = root / name
+                d.mkdir(parents=True)
+                (d / "f.bin").write_bytes(b"x" * size)
+
+            result = delete_all_task_dirs(root)
+            self.assertEqual(sorted(result["deleted"]), ["task-1-a", "task-2-b"])
+            self.assertEqual(result["freed_bytes"], 30)
+            self.assertEqual(result["failed"], [])
+            self.assertTrue(root.is_dir())
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_delete_all_task_dirs_removes_odd_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            for name in ("task-1-a", ".hidden", "name with spaces"):
+                (root / name).mkdir(parents=True)
+
+            result = delete_all_task_dirs(root)
+            self.assertEqual(sorted(result["deleted"]), [".hidden", "name with spaces", "task-1-a"])
+            self.assertEqual(result["failed"], [])
+            self.assertTrue(root.is_dir())
+            self.assertEqual(list(root.iterdir()), [])
+
+    def _make_repo_with_worktree(self, base: Path, wt_name: str):
+        """Create a real git repo with one commit and a linked worktree at base/wt_name."""
+        repo = base / "mainrepo"
+        repo.mkdir()
+        env = dict(os.environ)
+        env.update(
+            {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_SYSTEM": os.devnull,
+            }
+        )
+
+        def run(*args):
+            return subprocess.run(
+                ["git", *args], cwd=str(repo), capture_output=True, text=True, env=env, check=True
+            )
+
+        run("init", "-q")
+        (repo / "README.md").write_text("hello\n", encoding="utf-8")
+        run("add", "README.md")
+        run("commit", "-q", "-m", "init")
+        wt = base / wt_name
+        run("worktree", "add", "-q", str(wt), "-b", "wtbranch")
+        return repo, wt
+
+    @unittest.skipUnless(shutil.which("git"), "git not available")
+    def test_git_worktree_mainrepo_detects_main_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo, wt = self._make_repo_with_worktree(base, "task-7-wt")
+            self.assertTrue((wt / ".git").is_file())
+            mainrepo = _git_worktree_mainrepo(wt)
+            self.assertIsNotNone(mainrepo)
+            self.assertEqual(mainrepo.resolve(), repo.resolve())
+
+    def test_git_worktree_mainrepo_none_for_normal_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain"
+            plain.mkdir()
+            self.assertIsNone(_git_worktree_mainrepo(plain))
+            self.assertIsNone(_git_worktree_mainrepo(Path(tmp) / "missing"))
+
+    @unittest.skipUnless(shutil.which("git"), "git not available")
+    def test_delete_task_dir_prunes_worktree_registration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo, wt = self._make_repo_with_worktree(base, "task-7-wt")
+
+            result = delete_task_dir(base, "task-7-wt")
+            self.assertEqual(result["deleted"], "task-7-wt")
+            self.assertFalse(wt.exists())
+
+            listed = subprocess.run(
+                ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            self.assertNotIn(str(wt), listed)
+            self.assertNotIn(str(wt.resolve()), listed)
+
+            # No stale registration: the same path can be registered again.
+            readd = subprocess.run(
+                ["git", "-C", str(repo), "worktree", "add", str(wt), "-b", "wtbranch2"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(readd.returncode, 0, readd.stderr)
+
+    def test_task_dir_conflicts_active(self):
+        self.assertTrue(task_dir_conflicts_active("dotfiles-task-123-abc", ["123"]))
+        self.assertFalse(task_dir_conflicts_active("task-999-x", ["123"]))
+        self.assertFalse(task_dir_conflicts_active("task-12-x", ["123"]))
+        self.assertTrue(task_dir_conflicts_active("task-123", ["123"]))
+        self.assertFalse(task_dir_conflicts_active("", ["123"]))
+
+    def test_symlinks_are_not_followed_or_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            d = root / "task-1-a"
+            d.mkdir(parents=True)
+            (d / "real.bin").write_bytes(b"x" * 100)
+            try:
+                os.symlink(d, d / "loop")  # directory symlink cycle
+                os.symlink(d / "real.bin", d / "link.bin")  # file symlink
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks not supported on this platform")
+
+            info = list_task_dirs(root)
+            self.assertEqual(info["count"], 1)
+            self.assertEqual(info["dirs"][0]["size_bytes"], 100)
 
 
 if __name__ == "__main__":
