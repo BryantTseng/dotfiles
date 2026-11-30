@@ -94,6 +94,10 @@ def _encode_multipart(
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
+# Lists of this name are created (or repaired) as `closed`, so cards in them count as completed.
+DONE_LIST_NAMES = {"done"}
+
+
 class PlankaBoard(BoardProvider):
     name = "planka"
     webhook_path = "/planka"
@@ -237,6 +241,20 @@ class PlankaBoard(BoardProvider):
 
     # ---------- BoardProvider methods ----------
 
+    def _close_done_lists(self) -> None:
+        """Repair Done lists created as `active` (e.g. by older `create_board` calls) so cards in them complete."""
+        proj_data = self._api("GET", "/projects") or {}
+        for b in (proj_data.get("included") or {}).get("boards") or []:
+            bid = str(b["id"])
+            lists = (self._get_board_bundle(bid).get("included") or {}).get("lists") or []
+            for lst in lists:
+                if (lst.get("name") or "").strip().lower() in DONE_LIST_NAMES and lst.get("type") == "active":
+                    try:
+                        self._api("PATCH", f"/lists/{lst['id']}", {"type": "closed"})
+                        log.info("set Done list %s on Planka board %s (%s) to closed", lst["id"], bid, b.get("name"))
+                    except urllib.error.HTTPError as e:
+                        log.warning("could not close Done list %s on board %s: %s", lst["id"], bid, e)
+
     def ensure_setup(self) -> None:
         # 1. Ensure global Planka webhook pointing to our listener exists with current events
         webhooks = (self._api("GET", "/webhooks") or {}).get("items") or []
@@ -264,6 +282,8 @@ class PlankaBoard(BoardProvider):
         elif set(existing_hook.get("events") or []) != set(PLANKA_EVENTS):
             self._api("PATCH", f"/webhooks/{existing_hook['id']}", {"events": desired_events})
             log.info("updated Planka webhook events -> %s", desired_events)
+
+        self._close_done_lists()
 
         # 2. Ensure bot user has editor membership on every board (so moves, checklists,
         # labels, and comments all appear as the bot in Planka's Actions feed).
@@ -349,10 +369,11 @@ class PlankaBoard(BoardProvider):
         if not bid:
             raise RuntimeError(f"Planka did not return an id for board {name!r}")
         for i, col in enumerate(columns, start=1):
+            list_type = "closed" if col.strip().lower() in DONE_LIST_NAMES else "active"
             self._api(
                 "POST",
                 f"/boards/{bid}/lists",
-                {"type": "active", "name": col, "position": i * 65536},
+                {"type": list_type, "name": col, "position": i * 65536},
             )
         return {
             "id": bid,
