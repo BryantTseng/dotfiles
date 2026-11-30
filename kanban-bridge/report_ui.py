@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import html
 import json
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Serialize SVG/XML without ``ns0:`` prefixes so the data-URI renders as SVG.
+ET.register_namespace("", "http://www.w3.org/2000/svg")
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
 
 _QUESTIONS_HEAD_RE = re.compile(r"^\s*QUESTIONS\s*:\s*$", re.I)
@@ -210,6 +216,95 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
+# Fenced ```svg / ```diagram-design blocks are rasterized into
+# ``data:image/svg+xml;base64,…`` URIs and rendered via ``<img>``. An SVG loaded
+# through ``<img>`` runs in secure static mode (no scripts, no external fetches)
+# and, because the block is validated as strict XML, trailing HTML / foreign
+# content cannot break out of the element the way inline SVG could.
+_MAX_DIAGRAM_BYTES = 2 * 1024 * 1024
+_SVG_LOCAL_ATTR_RE = re.compile(r"on\w+", re.I)
+_SVG_NS = "http://www.w3.org/2000/svg"
+# Element local names removed (with their subtrees) from the payload.
+_DROP_SVG_TAGS = ("script", "foreignobject")
+
+
+def _local_name(name: str) -> str:
+    """Return the local (namespace-stripped) name of an XML tag/attribute."""
+    return name.rsplit("}", 1)[-1] if isinstance(name, str) else ""
+
+
+def _ensure_svg_namespace(root: ET.Element) -> None:
+    """Namespace a bare SVG tree so it renders when loaded through ``<img>``.
+
+    XML parsed without ``xmlns`` yields elements in no namespace; browsers may
+    then render the image blank. Rewrite un-namespaced tags into the SVG
+    namespace (the default namespace is registered, so serialization emits
+    ``<svg xmlns="…">`` rather than an ``ns0:`` prefix).
+    """
+    for el in root.iter():
+        tag = el.tag
+        if isinstance(tag, str) and not tag.startswith("{"):
+            el.tag = f"{{{_SVG_NS}}}{tag}"
+
+
+def _harden_svg_tree(root: ET.Element) -> None:
+    """Defense-in-depth: drop active content from the serialized markup.
+
+    Removes ``<script>`` / ``<foreignObject>`` elements (with their subtrees),
+    event-handler attributes, and any ``href``/``src`` that is not a bare
+    ``#fragment``. The ``<img>`` sandbox already blocks script execution; this
+    only ensures the payload cannot carry an obvious active payload if reused
+    elsewhere. Geometry / ``style`` / presentation attributes are left intact.
+    """
+    for el in root.iter():
+        for name in list(el.attrib):
+            local = _local_name(name).lower()
+            if _SVG_LOCAL_ATTR_RE.fullmatch(local):
+                del el.attrib[name]
+                continue
+            if local in ("href", "src"):
+                value = html.unescape(el.attrib[name])
+                value = re.sub(r"[\x00-\x20]+", "", value)
+                if not value.startswith("#"):
+                    del el.attrib[name]
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if _local_name(child.tag).lower() in _DROP_SVG_TAGS:
+                parent.remove(child)
+
+
+def _diagram_img_src(text: str) -> str | None:
+    """Return a ``data:image/svg+xml;base64,…`` src for a fenced SVG block.
+
+    The block is parsed as strict XML (not HTML), so markup trailing the
+    ``<svg>`` root, foreign-content breakout, and malformed input are all
+    rejected. Returns ``None`` when the input is too large, has no SVG element,
+    is not well-formed XML, nests too deeply, or has a non-``svg`` root, so the
+    caller can fall back to escaped code.
+    """
+    if len(text) > _MAX_DIAGRAM_BYTES:
+        return None
+    start = re.search(r"<svg\b", text, re.I)
+    if not start:
+        return None
+    end = text.lower().rfind("</svg")
+    if end < start.start():
+        return None
+    tail = re.match(r"</svg\b[^>]*>", text[end:], re.I)
+    if not tail:
+        return None
+    candidate = text[start.start():end] + tail.group(0)
+    try:
+        root = ET.fromstring(candidate)
+        if _local_name(root.tag).lower() != "svg":
+            return None
+        _ensure_svg_namespace(root)
+        _harden_svg_tree(root)
+        svg_bytes = ET.tostring(root, encoding="utf-8")
+    except (ET.ParseError, RecursionError):
+        return None
+    return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
+
 
 def _render_inline(text: str) -> str:
     """Escape HTML and render inline code, links, bold, and italic safely."""
@@ -281,6 +376,17 @@ def markdown_to_html(md: str) -> str:
                     f'<pre class="mermaid">{html.escape(code_body)}</pre>'
                     "</div>"
                 )
+            elif lang.lower() in ("svg", "diagram-design"):
+                src = _diagram_img_src(code_body)
+                if src:
+                    out.append(
+                        '<div class="diagram-wrap">'
+                        f'<img class="diagram-img" alt="diagram" src="{src}">'
+                        "</div>"
+                    )
+                else:
+                    cls = f' class="lang-{html.escape(lang)}"' if lang else ""
+                    out.append(f"<pre><code{cls}>{html.escape(code_body)}</code></pre>")
             else:
                 cls = f' class="lang-{html.escape(lang)}"' if lang else ""
                 out.append(f"<pre><code{cls}>{html.escape(code_body)}</code></pre>")
@@ -586,6 +692,8 @@ def render_report_page(
             padding: .75rem 1rem; border-radius: 10px; margin-bottom: 1rem; }}
   .mermaid-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
+  .diagram-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
+  .diagram-wrap img {{ max-width: 100%; height: auto; display: block; }}
   .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
   .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .85rem; margin-top: .6rem; }}
   .att-card {{ margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .5rem; }}

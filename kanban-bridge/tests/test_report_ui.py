@@ -1,5 +1,7 @@
 """Unit tests for report_ui (interactive report & Q&A helpers)."""
 
+import base64
+import re
 import sys
 import tempfile
 import unittest
@@ -103,6 +105,172 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("<code>a.py</code>", out)
         self.assertIn("<strong>OK</strong>", out)
         self.assertIn('<pre class="mermaid">', out)
+
+    @staticmethod
+    def _diagram_src(out: str) -> str | None:
+        m = re.search(r'src="(data:image/svg\+xml;base64,[^"]+)"', out)
+        return m.group(1) if m else None
+
+    @staticmethod
+    def _decode_svg(src: str) -> str:
+        return base64.b64decode(src.split(",", 1)[1]).decode("utf-8")
+
+    def test_markdown_to_html_inlines_fenced_svg_as_data_uri(self):
+        md = (
+            "Look:\n\n"
+            '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+            '<circle cx="5" cy="5" r="4"/></svg>\n```\n'
+        )
+        out = report_ui.markdown_to_html(md)
+        self.assertIn('<div class="diagram-wrap">', out)
+        self.assertIn('class="diagram-img"', out)
+        self.assertNotIn("<pre><code", out)
+        src = self._diagram_src(out)
+        self.assertIsNotNone(src)
+        svg = self._decode_svg(src)
+        self.assertIn("<svg", svg)
+        self.assertIn("circle", svg)
+
+    def test_diagram_design_full_document_extracts_svg(self):
+        doc = (
+            "<!doctype html><html><head><style>body{}</style></head><body>"
+            "<h1>Diagram</h1><script>alert('x')</script>"
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>'
+            "<p>footer</p></body></html>"
+        )
+        out = report_ui.markdown_to_html(f"```diagram-design\n{doc}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out)
+        self.assertNotIn("<h1", out)
+        self.assertNotIn("footer", out)
+        self.assertNotIn("<script", out)
+        svg = self._decode_svg(self._diagram_src(out))
+        self.assertIn("<svg", svg)
+        self.assertIn("rect", svg)
+
+    def test_diagram_fence_rejects_trailing_html_breakout(self):
+        # Trailing HTML / foreign-content child markup must never become live
+        # page markup: either the XML parser rejects it (junk after the root) and
+        # we fall back to escaped code, or it is sealed inside the data-URI image.
+        variants = (
+            '<svg></svg><form action="https://evil.example"><input name=pw></form></svg>',
+            '<svg></svg><style>body{display:none}</style></svg>',
+            '<svg><div><form action="https://evil.example"><input name="pw"/></form></div></svg>',
+            '<svg><p>hi</p><form action="https://x"><input name="pw"/></form></svg>',
+            '<svg><table><tr><td><form action="https://x"></form></td></tr></table></svg>',
+        )
+        for raw in variants:
+            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            self.assertNotIn("<form", out, raw)
+            self.assertNotIn("<input", out, raw)
+            self.assertNotIn("<style", out, raw)
+            self.assertNotIn('action="', out, raw)
+
+    def test_diagram_fence_neutralizes_active_content(self):
+        # SVG-as-img cannot execute scripts or follow schemes; these asserts are
+        # defense-in-depth on the decoded data-URI payload.
+        raws = (
+            "<svg><script>alert(1)</script></svg>",
+            '<svg onload="alert(1)"><rect/></svg>',
+            '<svg><a href="javascript:alert(1)"/></svg>',
+            '<svg><a href="&#106;avascript:alert(1)"/></svg>',
+            '<svg><a href="&#x6a;avascript:&#9;alert(1)"/></svg>',
+            '<svg><a href="data:text/html,<b>x</b>"/></svg>',
+        )
+        for raw in raws:
+            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            src = self._diagram_src(out)
+            if src is None:
+                self.assertIn("<pre><code", out, raw)
+                continue
+            decoded = self._decode_svg(src).lower()
+            for token in ("javascript:", "onload=", "data:text/html"):
+                self.assertNotIn(token, decoded, f"{token!r} in {raw!r}")
+
+    def test_diagram_img_src_preserves_safe_fragment_refs(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" role="img" aria-label="ok">'
+            "<title>t</title><desc>d</desc>"
+            '<defs><clipPath id="clip"><rect width="9" height="9"/></clipPath></defs>'
+            '<rect width="9" height="9" clip-path="url(#clip)" style="fill:red"/>'
+            '<use href="#clip"/></svg>'
+        )
+        src = report_ui._diagram_img_src(svg)
+        self.assertIsNotNone(src)
+        self.assertTrue(src.startswith("data:image/svg+xml;base64,"))
+        decoded = self._decode_svg(src)
+        self.assertIn("<svg", decoded)
+        self.assertIn('href="#clip"', decoded)
+        self.assertIn('clip-path="url(#clip)"', decoded)
+        self.assertIn('role="img"', decoded)
+        self.assertIn("viewBox", decoded)
+        self.assertIn('style="fill:red"', decoded)
+
+    def test_diagram_img_src_rejects_bad_inputs(self):
+        for text in ("no svg here <div>hi</div>", "<svg><rect/>", "<svg></svg><form></form></svg>"):
+            self.assertIsNone(report_ui._diagram_img_src(text), text)
+        huge = "<svg>" + "x" * (2 * 1024 * 1024) + "</svg>"
+        self.assertIsNone(report_ui._diagram_img_src(huge))
+
+    def test_diagram_img_src_adds_svg_namespace_when_missing(self):
+        src = report_ui._diagram_img_src('<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>')
+        self.assertIsNotNone(src)
+        decoded = self._decode_svg(src)
+        self.assertIn('xmlns="http://www.w3.org/2000/svg"', decoded)
+        self.assertIn("<svg", decoded)
+        self.assertNotIn("ns0:", decoded)
+
+    def test_diagram_payload_strips_script_and_foreignobject(self):
+        raw = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            "<script>alert(1)</script>"
+            '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>'
+            '<rect width="4" height="4"/></svg>'
+        )
+        src = report_ui._diagram_img_src(raw)
+        self.assertIsNotNone(src)
+        decoded = self._decode_svg(src).lower()
+        self.assertNotIn("<script", decoded)
+        self.assertNotIn("foreignobject", decoded)
+        self.assertIn("rect", decoded)
+
+    def test_diagram_fence_handles_deep_nesting_without_crashing(self):
+        depth = 6000
+        raw = "<svg>" + "<g>" * depth + "<rect/>" + "</g>" * depth + "</svg>"
+        self.assertIsNone(report_ui._diagram_img_src(raw))
+        out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+        # Must not raise; deep nesting falls back to escaped code (or inlines).
+        self.assertTrue('<div class="diagram-wrap">' in out or "<pre><code" in out)
+        self.assertNotIn("<script", out)
+        self.assertNotIn("onload=", out)
+
+    def test_diagram_fence_regressions_still_hold(self):
+        single = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect/></svg>'
+        out_single = report_ui.markdown_to_html(f"```svg\n{single}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out_single)
+        self.assertIn("data:image/svg+xml;base64,", out_single)
+
+        nested = '<svg xmlns="http://www.w3.org/2000/svg"><svg><rect/></svg><circle/></svg>'
+        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out_nested)
+        self.assertIn("data:image/svg+xml;base64,", out_nested)
+        decoded = self._decode_svg(self._diagram_src(out_nested))
+        self.assertEqual(decoded.count("<svg"), 2)
+
+        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
+        self.assertIn("<pre><code", out_bad)
+        self.assertNotIn("diagram-wrap", out_bad)
+
+    def test_markdown_to_html_svg_fence_without_svg_falls_back(self):
+        out = report_ui.markdown_to_html("```svg\nnot really svg <div>hi</div>\n```\n")
+        self.assertIn("<pre><code", out)
+        self.assertNotIn("diagram-wrap", out)
+
+    def test_markdown_to_html_mermaid_and_plain_code_unchanged(self):
+        md = "```mermaid\nflowchart LR\n A-->B\n```\n\n```python\nprint('hi')\n```\n"
+        out = report_ui.markdown_to_html(md)
+        self.assertIn('<pre class="mermaid">', out)
+        self.assertIn('<pre><code class="lang-python">', out)
+        self.assertNotIn("diagram-wrap", out)
 
     def test_format_qa_reply_and_render_report_page(self):
         qs = [
