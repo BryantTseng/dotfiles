@@ -60,6 +60,29 @@ def _tool_classes() -> list[type[AccessTool]]:
     return [GhTool, AzureTool, AwsTool, AwsElevatedTool]
 
 
+def describe_access_tools(env: Mapping[str, str]) -> list[dict]:
+    """Every registered tool with its state on this machine, for the console."""
+    wanted = [t.strip().lower() for t in env.get("BRIDGE_TOOLS", "").split(",") if t.strip()]
+    out: list[dict] = []
+    for cls in _tool_classes():
+        tool = cls(env)
+        if wanted and cls.kind not in wanted:
+            state = "disabled"
+        elif not tool.available():
+            state = "unavailable"
+        else:
+            state = "enabled"
+        out.append(
+            {
+                "kind": cls.kind,
+                "description": cls.description,
+                "state": state,
+                "variants": tool.variants() if state == "enabled" else [],
+            }
+        )
+    return out
+
+
 def load_access_tools(env: Mapping[str, str]) -> dict[str, AccessTool]:
     """Return the enabled and available tools on this machine, keyed by item kind."""
     wanted = [t.strip().lower() for t in env.get("BRIDGE_TOOLS", "").split(",") if t.strip()]

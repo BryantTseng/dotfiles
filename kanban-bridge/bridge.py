@@ -57,7 +57,7 @@ from providers import (
     load_agent_provider,
     load_board_provider,
 )
-from tools import load_access_tools
+from tools import describe_access_tools, load_access_tools
 from report_ui import (
     ensure_balanced_fences,
     extract_questions,
@@ -2845,6 +2845,7 @@ class Handler(BaseHTTPRequestHandler):
                     "env_path": str(ENV_FILE_PATH),
                     "settings": settings,
                     "pricing": get_pricing_overview(ENV, settings),
+                    "access_tools": describe_access_tools(ENV),
                     "recent_logs": list_recent_logs(LOGS_DIR),
                 },
             )

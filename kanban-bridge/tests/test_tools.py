@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import bridge  # noqa: E402
-from tools import load_access_tools  # noqa: E402
+from tools import describe_access_tools, load_access_tools  # noqa: E402
 from tools.aws import AwsElevatedTool, AwsTool  # noqa: E402
 from tools.gh import GhTool  # noqa: E402
 
@@ -52,6 +52,19 @@ class LoadAccessToolsTests(unittest.TestCase):
     def test_unknown_names_in_bridge_tools_are_ignored(self):
         tools = load_access_tools(_env(BRIDGE_TOOLS="gh,kubectl"))
         self.assertEqual(list(tools), ["gh"])
+
+
+class DescribeAccessToolsTests(unittest.TestCase):
+    def test_reports_enabled_unavailable_and_disabled_tools(self):
+        with mock.patch.object(GhTool, "available", return_value=True), mock.patch(
+            "tools.azure.AZURE_DIR", Path("/nonexistent/azure")
+        ):
+            states = {t["kind"]: t for t in describe_access_tools(_env(BRIDGE_TOOLS="gh,azure,aws"))}
+        self.assertEqual(states["gh"]["state"], "enabled")
+        self.assertEqual(states["azure"]["state"], "unavailable")
+        self.assertEqual(states["aws"]["state"], "enabled")
+        self.assertEqual(states["aws"]["variants"], ["dev", "stage"])
+        self.assertEqual(states["aws-elevated"]["state"], "disabled")
 
 
 class AwsToolTests(unittest.TestCase):
