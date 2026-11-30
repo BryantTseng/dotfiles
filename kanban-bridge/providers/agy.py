@@ -39,6 +39,7 @@ from providers import (
     is_model_fallback_error,
     describe_step,
     parse_model_list,
+    cwd_env,
     resolve_model_candidates,
 )
 
@@ -171,7 +172,7 @@ class AgyAgent(AgentProvider):
             p = subprocess.Popen(
                 cmd,
                 cwd=cwd,
-                env=env,
+                env=cwd_env(env, cwd),
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=err,
