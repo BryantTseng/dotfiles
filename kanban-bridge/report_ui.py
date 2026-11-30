@@ -211,7 +211,7 @@ _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
 # Inline-SVG sanitizing regexes (fenced ```svg / ```diagram-design blocks).
-_SVG_RE = re.compile(r"<svg\b.*</svg\s*>", re.I | re.S)
+_SVG_TOKEN_RE = re.compile(r"<svg\b[^>]*>|</svg\s*>", re.I)
 _SVG_SCRIPT_RE = re.compile(r"<script\b.*?</script\s*>", re.I | re.S)
 _SVG_FOREIGNOBJECT_RE = re.compile(r"<foreignObject\b.*?</foreignObject\s*>", re.I | re.S)
 # Event handlers: the attribute name may be preceded by whitespace, ``/`` or the
@@ -244,6 +244,32 @@ def _svg_is_safe(svg: str) -> bool:
     if re.search(r"url\(['\"]?(?!#)", probe):
         return False
     return True
+
+
+def _extract_first_svg(text: str) -> str:
+    """Return only the first complete ``<svg>…</svg>`` element, else ``""``.
+
+    Depth-aware so nested ``<svg>`` elements are retained while any markup that
+    trails the element's own closing tag is discarded. Fails closed (``""``)
+    when there is no opening tag or it never closes.
+    """
+    start = re.search(r"<svg\b", text, re.I)
+    if not start:
+        return ""
+    depth = 0
+    begin = start.start()
+    for m in _SVG_TOKEN_RE.finditer(text, begin):
+        token = m.group(0)
+        if token.startswith("</"):
+            depth -= 1
+            if depth <= 0:
+                return text[begin:m.end()]
+        elif token.rstrip().endswith("/>"):
+            if depth == 0:
+                return text[begin:m.end()]
+        else:
+            depth += 1
+    return ""
 
 
 def _strip_unsafe_svg_url(m: re.Match) -> str:
@@ -283,10 +309,9 @@ def _sanitize_inline_svg(text: str) -> str:
     handlers, and non-``#fragment`` URL references are removed. Callers must
     still gate injection on :func:`_svg_is_safe` so sanitizing fails closed.
     """
-    m = _SVG_RE.search(text)
-    if not m:
+    svg = _extract_first_svg(text)
+    if not svg:
         return ""
-    svg = m.group(0)
     svg = _SVG_SCRIPT_RE.sub("", svg)
     svg = re.sub(r"<script\b[^>]*>", "", svg, flags=re.I)  # unterminated opening tag
     svg = re.sub(r"</script\s*>", "", svg, flags=re.I)  # stray closing tag

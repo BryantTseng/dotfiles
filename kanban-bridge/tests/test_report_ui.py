@@ -178,6 +178,35 @@ class ReportUiTests(unittest.TestCase):
         # Unterminated script tag is gone.
         self.assertNotIn("<script", report_ui._sanitize_inline_svg(d3))
 
+    def test_extract_first_svg_returns_only_first_complete_element(self):
+        # Trailing markup after the first </svg> must be discarded.
+        spoof = '<svg></svg><form action="https://evil.example"><input name=pw><button>Login</button></form></svg>'
+        self.assertEqual(report_ui._extract_first_svg(spoof), "<svg></svg>")
+        style = "<svg></svg><style>body{display:none}</style></svg>"
+        self.assertEqual(report_ui._extract_first_svg(style), "<svg></svg>")
+        # Nested <svg> elements are kept via depth counting.
+        nested = '<svg viewBox="0 0 4 4"><svg><rect/></svg><circle/></svg>'
+        self.assertEqual(report_ui._extract_first_svg(nested), nested)
+        # Unbalanced input fails closed.
+        self.assertEqual(report_ui._extract_first_svg("<svg><rect/>"), "")
+        self.assertEqual(report_ui._extract_first_svg("no svg here"), "")
+
+        out_form = report_ui.markdown_to_html(f"```svg\n{spoof}\n```\n")
+        self.assertNotIn("<form", out_form)
+        self.assertNotIn("action=", out_form)
+        self.assertNotIn("<input", out_form)
+        out_style = report_ui.markdown_to_html(f"```svg\n{style}\n```\n")
+        self.assertNotIn("<style", out_style)
+        self.assertNotIn("body{", out_style)
+
+        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
+        self.assertIn('<div class="diagram-wrap">', out_nested)
+        self.assertEqual(out_nested.count("<svg"), 2)
+
+        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
+        self.assertIn("<pre><code", out_bad)
+        self.assertNotIn("diagram-wrap", out_bad)
+
     def test_svg_sanitizer_closes_url_attribute_bypass(self):
         # `/`, `"` and tag-start are valid attribute separators; entity-encoded
         # schemes must not survive, and only `#fragment` URLs may be kept.
