@@ -25,7 +25,7 @@ from providers import (
     unregister_proxy_token,
 )
 from providers.agy import AgyAgent
-from providers.claude import ClaudeAgent, _worktree_git_mount
+from providers.claude import ClaudeAgent, _worktree_git_mount, resolve_skills_dir
 from providers.planka import HEX_TO_PLANKA_COLOR, PlankaBoard, SESSION_TAG_RE, _encode_multipart
 
 
@@ -278,6 +278,95 @@ class TestClaudeAgent(unittest.TestCase):
                     ("Subagents & Tasks", "Write tests", True),
                 ],
             )
+
+
+class TestClaudeSharedSkillsDiscovery(unittest.TestCase):
+    def test_resolve_skills_dir_env_override_honored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "my-skills"
+            skills.mkdir()
+            self.assertEqual(resolve_skills_dir({"BRIDGE_SKILLS_DIR": str(skills)}), skills)
+            # Tilde expansion is applied to the override.
+            self.assertEqual(resolve_skills_dir({"BRIDGE_SKILLS_DIR": "~"}), Path("~").expanduser())
+
+    def test_resolve_skills_dir_falls_back_to_repo_shared(self):
+        repo_shared = Path(__file__).resolve().parents[2] / "skills" / "shared"
+        self.assertTrue(repo_shared.is_dir())
+        self.assertEqual(resolve_skills_dir({}), repo_shared)
+        # A stale override that is not a directory falls back too.
+        self.assertEqual(resolve_skills_dir({"BRIDGE_SKILLS_DIR": "/no/such/skills"}), repo_shared)
+
+    def test_resolve_skills_dir_none_when_neither_exists(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_file = Path(tmp) / "a" / "b" / "c" / "claude.py"
+            with mock.patch("providers.claude.__file__", str(fake_file)):
+                self.assertIsNone(resolve_skills_dir({}))
+                self.assertIsNone(resolve_skills_dir({"BRIDGE_SKILLS_DIR": "/no/such/skills"}))
+
+    def test_docker_cmd_mounts_shared_skills_after_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cwd = tmp_path / "work"
+            cwd.mkdir()
+            skills = tmp_path / "skills"
+            skills.mkdir()
+
+            agent = ClaudeAgent(
+                claude_bin="/usr/local/bin/claude",
+                mode="docker",
+                state_root=tmp_path / "state-root",
+                docker_net="host",
+                base_env={"BRIDGE_SKILLS_DIR": str(skills)},
+            )
+            cmd = agent._build_docker_cmd(
+                task=Task(id="7", title="Skills card"),
+                session_id="11111111-2222-3333-4444-555555555555",
+                prompt="Do the thing",
+                system_instructions="Be concise.",
+                resume=False,
+                cwd=cwd,
+                env_extra={},
+                run_token="tok",
+                tmp_dir=tmp_path,
+                container_name="kanban-task-7-abcd",
+            )
+            mount = f"{skills}:/home/agent/.claude/skills:ro"
+            self.assertIn(mount, cmd)
+            # Nested mount order: skills must come after the state_dir mount.
+            state_idx = next(i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude"))
+            self.assertLess(state_idx, cmd.index(mount))
+
+    def test_docker_cmd_omits_skills_mount_when_unavailable(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cwd = tmp_path / "work"
+            cwd.mkdir()
+
+            agent = ClaudeAgent(
+                claude_bin="/usr/local/bin/claude",
+                mode="docker",
+                state_root=tmp_path / "state-root",
+                docker_net="host",
+                base_env={},
+            )
+            with mock.patch("providers.claude.resolve_skills_dir", return_value=None):
+                cmd = agent._build_docker_cmd(
+                    task=Task(id="8", title="No skills"),
+                    session_id="11111111-2222-3333-4444-555555555555",
+                    prompt="Do the thing",
+                    system_instructions="Be concise.",
+                    resume=False,
+                    cwd=cwd,
+                    env_extra={},
+                    run_token="tok",
+                    tmp_dir=tmp_path,
+                    container_name="kanban-task-8-abcd",
+                )
+            self.assertFalse(any(":/home/agent/.claude/skills" in a for a in cmd))
 
 
 class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):

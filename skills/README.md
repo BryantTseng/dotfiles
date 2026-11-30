@@ -52,6 +52,26 @@ Step-by-step instructions for the agent...
 - **Claude Code**:
   - Symlink to `~/.claude/skills/<skill-name>` or `~/.claude/commands/`
 
+## Where each agent looks
+
+| Agent | Global | Project |
+| --- | --- | --- |
+| OpenCode | `~/.config/opencode/skills/` | `.opencode/skills/` (plus compat `.claude/skills/` and `.agents/skills/`) |
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+
+Notes:
+
+- **Claude Code Docker (`claude` bridge provider)** mounts this repo's
+  `skills/shared/` into the container read-only at `/home/agent/.claude/skills`,
+  so the skills above are available inside sandboxed runs. Override the host
+  source with `BRIDGE_SKILLS_DIR=<dir>`; nothing is mounted when it resolves to
+  nothing and no `skills/shared/` exists.
+- **Claude Code does NOT read `.agents/skills`** — that path is for other
+  agents only.
+- `kanban-bridge/install.sh` symlinks every shared skill into
+  `~/.config/opencode/skills/` and `~/.claude/skills/` so both tools find them
+  globally on any machine.
+
 ## Vendored skills & updates
 
 Some shared skills are **vendored** (copied verbatim) from an upstream project

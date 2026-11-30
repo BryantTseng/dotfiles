@@ -147,6 +147,22 @@ def _claude_project_slug(path_str: str) -> str:
     return path_str.replace("/", "-")
 
 
+def resolve_skills_dir(env: dict[str, str]) -> Path | None:
+    """Locate the shared-skills directory to expose to the containerized agent.
+
+    Prefers `BRIDGE_SKILLS_DIR` from the environment when it points at a real
+    directory; otherwise falls back to the repo's own `skills/shared` (which sits
+    two levels above `providers/`). Returns None when neither exists.
+    """
+    cand = env.get("BRIDGE_SKILLS_DIR")
+    if cand:
+        p = Path(cand).expanduser()
+        if p.is_dir():
+            return p
+    repo_skills = Path(__file__).resolve().parents[2] / "skills" / "shared"
+    return repo_skills if repo_skills.is_dir() else None
+
+
 class ClaudeAgent(AgentProvider):
     name = "claude"
 
@@ -453,12 +469,21 @@ class ClaudeAgent(AgentProvider):
         if self.docker_user:
             cmd += ["--user", self.docker_user]
 
+        # Shared skills must be mounted *after* the state_dir mount so the nested
+        # bind (state_dir:/home/agent/.claude then skills:/home/agent/.claude/skills)
+        # lands inside the mounted config dir instead of being shadowed.
+        skills_mounts: list[str] = []
+        skills_dir = resolve_skills_dir({**self.base_env, **env_extra})
+        if skills_dir is not None:
+            skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
+
         cmd += [
             "--env-file",
             str(env_file),
             *work_mounts,
             "-v",
             f"{state_dir}:/home/agent/.claude",
+            *skills_mounts,
             *extra_mounts,
             self.agent_image,
             "claude",

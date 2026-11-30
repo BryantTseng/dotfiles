@@ -4,8 +4,11 @@
 #   2. Creates ~/.config/kanban-bridge/env from env.example and fills generated secrets
 #      (planka_stack.py init; migrates the legacy planka.env / planka/.env if present)
 #   3. Installs & enables ~/.config/systemd/user/kanban-bridge.service
-#   4. Links every shared skill (skills/shared/<skill>/SKILL.md) into ~/.agents
-#      & ~/.claude if those workspace skill dirs exist
+#   4. Links every shared skill (skills/shared/<skill>/SKILL.md) into the
+#      workspace skill dirs (~/workspace/.agents & ~/workspace/.claude, when
+#      present) and into the tool-global dirs ~/.config/opencode/skills
+#      (OpenCode) and ~/.claude/skills (Claude Code personal), creating the
+#      latter two if missing
 # Planka itself is started and provisioned by the bridge on first start.
 set -euo pipefail
 
@@ -59,6 +62,18 @@ if [ -d "${HOME}/workspace/.claude/skills" ]; then
     ln -sfn "../../.agents/skills/$skill" "${HOME}/workspace/.claude/skills/$skill"
   done
 fi
+
+# 4b. Link shared skills into the tool-global dirs, creating them if missing.
+#     OpenCode reads ~/.config/opencode/skills; Claude Code reads ~/.claude/skills.
+mkdir -p "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"
+for skill_dir in "$DOTFILES_DIR"/skills/shared/*/; do
+  skill_dir="${skill_dir%/}"
+  [ -f "$skill_dir/SKILL.md" ] || continue
+  skill="$(basename "$skill_dir")"
+  ln -sfn "$skill_dir" "${HOME}/.config/opencode/skills/$skill"
+  ln -sfn "$skill_dir" "${HOME}/.claude/skills/$skill"
+  echo "Linked ${HOME}/.config/opencode/skills/$skill and ${HOME}/.claude/skills/$skill -> $skill_dir"
+done
 
 echo ""
 echo "Bootstrap complete. Next steps:"
