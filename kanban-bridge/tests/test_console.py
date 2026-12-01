@@ -124,6 +124,10 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertIn("combo-input", js)
         self.assertIn("combo-list", js)
         self.assertIn(".combo-input", js)
+        # readModelFieldValues reads the combobox inputs by data-model-field.
+        self.assertIn("data-model-field", js)
+        # The old <select> change handler is gone (no dangling inline references).
+        self.assertNotIn("onModelSelectChange", js)
         # Debounced server-side fallback for ids missing from the cached catalog.
         self.assertIn("/api/models?q=", js)
 

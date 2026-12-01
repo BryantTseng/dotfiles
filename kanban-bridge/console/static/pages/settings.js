@@ -162,7 +162,9 @@ function renderComboList(input, queryOverride) {
 }
 
 function maybeRemoteComboSearch(input, field, query, seq) {
-  const q = String(query || "").trim();
+  // list_pricing_models matches against the unprefixed id, so drop any
+  // "openrouter/" prefix before hitting the server.
+  const q = String(query || "").trim().replace(/^openrouter\//, "");
   if (q.length < 2) return;
   // agy/claude catalogs are fully cached client-side; only opencode can exceed it.
   if (getFieldProvider(field) !== "opencode") return;
@@ -179,12 +181,14 @@ function maybeRemoteComboSearch(input, field, query, seq) {
 
 function openCombo(input) {
   input._comboOpen = true;
+  input.setAttribute("aria-expanded", "true");
   const list = input.parentElement.querySelector(".combo-list");
   if (list) list.classList.remove("hidden");
 }
 
 function closeCombo(input) {
   input._comboOpen = false;
+  input.setAttribute("aria-expanded", "false");
   const list = input.parentElement.querySelector(".combo-list");
   if (list) list.classList.add("hidden");
 }
@@ -216,7 +220,7 @@ function renderModelField(field, values) {
       : "";
     return `<div class="model-row">
       <div class="combo">
-        <input class="combo-input" type="text" data-model-field="${field}" autocomplete="off" spellcheck="false" value="${Console.escapeHtml(val)}" placeholder="(unset / default) — type to search">
+        <input class="combo-input" type="text" role="combobox" aria-expanded="false" data-model-field="${field}" autocomplete="off" spellcheck="false" value="${Console.escapeHtml(val)}" placeholder="(unset / default) — type to search">
         <div class="combo-list hidden" role="listbox"></div>
       </div>
       ${rmBtn}
@@ -259,20 +263,23 @@ function bindComboEvents() {
     if (!input) return;
     const list = input.parentElement.querySelector(".combo-list");
     if (!list) return;
+    const open = !list.classList.contains("hidden");
     const options = Array.from(list.querySelectorAll(".combo-option"));
     let active = parseInt(list.dataset.active || "-1", 10);
     if (e.key === "ArrowDown") {
+      if (!open) return; // don't act on stale options in a hidden list
       e.preventDefault();
-      openCombo(input);
       active = options.length ? Math.min(active + 1, options.length - 1) : -1;
       setComboActive(list, options, active);
     } else if (e.key === "ArrowUp") {
+      if (!open) return;
       e.preventDefault();
       active = Math.max(active - 1, 0);
       setComboActive(list, options, active);
     } else if (e.key === "Enter") {
-      if (active >= 0 && options[active]) {
-        e.preventDefault();
+      // Never let a model field trigger the form's implicit submit.
+      e.preventDefault();
+      if (open && active >= 0 && options[active]) {
         selectComboOption(input, options[active].getAttribute("data-val"));
       }
     } else if (e.key === "Escape") {
@@ -281,6 +288,15 @@ function bindComboEvents() {
     } else if (e.key === "Tab") {
       closeCombo(input); // accepts typed text
     }
+  });
+  // A second click on an already-focused input fires no focusin, so reopen here.
+  document.addEventListener("click", function (e) {
+    const input = e.target.closest && e.target.closest(".combo-input");
+    if (!input) return;
+    const list = input.parentElement.querySelector(".combo-list");
+    if (!list || !list.classList.contains("hidden")) return;
+    openCombo(input);
+    renderComboList(input, "");
   });
   document.addEventListener("mousedown", function (e) {
     const opt = e.target.closest && e.target.closest(".combo-option");
