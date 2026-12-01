@@ -17,9 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ui import (  # noqa: E402
     _git_worktree_mainrepo,
+    _refresh_opencode_models_bg,
     delete_all_task_dirs,
     delete_task_dir,
     get_pricing_overview,
+    list_opencode_models,
     list_pricing_models,
     list_recent_logs,
     list_task_dirs,
@@ -141,6 +143,42 @@ class TestUiLogsAndPricing(unittest.TestCase):
             models = list_pricing_models({"OPENROUTER_API_KEY": "sk-or-test"})
 
         self.assertEqual([m["openrouter_id"] for m in models], ["openrouter/deepseek/deepseek-v4.1-flash"])
+
+    def test_list_opencode_models_parses_local_catalog(self):
+        fake = mock.Mock(
+            returncode=0,
+            stdout=(
+                "openrouter/google/gemini-2.5-flash\n"
+                "opencode-go/deepseek-v4.1-flash\n"
+                "\r\r"
+                "opencode/deepseek-v4.1-flash\n"
+                "no-slash-line\n"
+                "\n"
+            ),
+            stderr="",
+        )
+        with mock.patch("ui.subprocess.run", return_value=fake) as run_mock, \
+                mock.patch("ui._opencode_models_cache", None):
+            _refresh_opencode_models_bg("/usr/bin/opencode")
+            models = list_opencode_models({})
+
+        run_mock.assert_called_once_with(
+            ["/usr/bin/opencode", "models"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(
+            [m["id"] for m in models],
+            [
+                "openrouter/google/gemini-2.5-flash",
+                "opencode-go/deepseek-v4.1-flash",
+                "opencode/deepseek-v4.1-flash",
+            ],
+        )
+        self.assertEqual(models[0]["label"], "openrouter/google/gemini-2.5-flash")
+        self.assertEqual(models[1]["label"], "opencode-go/deepseek-v4.1-flash")
 
 
 class TestUiTaskDirs(unittest.TestCase):

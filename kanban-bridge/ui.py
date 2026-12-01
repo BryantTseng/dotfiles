@@ -289,6 +289,51 @@ def list_agy_models(env: dict[str, str]) -> list[dict[str, str]]:
     return list(DEFAULT_AGY_MODELS)
 
 
+DEFAULT_OPENCODE_MODELS: list[dict[str, str]] = [
+    {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
+    {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"},
+]
+_opencode_models_cache: tuple[float, list[dict[str, str]]] | None = None
+
+
+def _refresh_opencode_models_bg(opencode_bin: str) -> None:
+    global _opencode_models_cache
+    try:
+        proc = subprocess.run(
+            [opencode_bin, "models"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            parsed: list[dict[str, str]] = []
+            for raw in proc.stdout.splitlines():
+                line = re.sub(r"\r.*?\r", "", raw).strip()
+                if not line or "/" not in line:
+                    continue
+                parsed.append({"id": line, "label": line})
+            if parsed:
+                _opencode_models_cache = (time.time(), parsed)
+    except Exception:
+        pass
+
+
+def list_opencode_models(env: dict[str, str]) -> list[dict[str, str]]:
+    """Return available `opencode models` (cached 1h), refreshing in background without blocking UI."""
+    global _opencode_models_cache
+    now = time.time()
+    if _opencode_models_cache and (now - _opencode_models_cache[0]) < 3600:
+        return _opencode_models_cache[1]
+    opencode_bin = env.get("BRIDGE_OPENCODE_BIN") or shutil.which("opencode")
+    if opencode_bin:
+        import threading
+
+        _opencode_models_cache = (now, list(DEFAULT_OPENCODE_MODELS))
+        threading.Thread(target=_refresh_opencode_models_bg, args=(opencode_bin,), daemon=True).start()
+    return list(DEFAULT_OPENCODE_MODELS)
+
+
 def list_recent_logs(logs_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
     """List recent session JSONL logs sorted newest-first."""
     if not logs_dir.is_dir():

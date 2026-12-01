@@ -76,6 +76,7 @@ from ui import (
     delete_task_dir,
     get_pricing_overview,
     list_agy_models,
+    list_opencode_models,
     list_pricing_models,
     list_recent_logs,
     list_task_dirs,
@@ -2907,6 +2908,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "models": list_pricing_models(ENV, query=q, limit=limit),
                     "agy_models": list_agy_models(ENV),
+                    "opencode_models": list_opencode_models(ENV),
                 },
             )
         if path == "/api/logs":
