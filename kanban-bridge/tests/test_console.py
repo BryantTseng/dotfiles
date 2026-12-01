@@ -115,5 +115,28 @@ class TestResolveStatic(unittest.TestCase):
         self.assertEqual(resolve_static("/static/")[0], 404)
 
 
+class TestSettingsCombobox(unittest.TestCase):
+    """The Settings page model selectors are searchable comboboxes."""
+
+    def test_settings_js_ships_searchable_combobox(self):
+        status, _content_type, js = resolve_static("/static/pages/settings.js")
+        self.assertEqual(status, 200)
+        self.assertIn("combo-input", js)
+        self.assertIn("combo-list", js)
+        self.assertIn(".combo-input", js)
+        # readModelFieldValues reads the combobox inputs by data-model-field.
+        self.assertIn("data-model-field", js)
+        # The old <select> change handler is gone (no dangling inline references).
+        self.assertNotIn("onModelSelectChange", js)
+        # Debounced server-side fallback for ids missing from the cached catalog.
+        self.assertIn("/api/models?q=", js)
+
+    def test_console_css_styles_combobox(self):
+        status, _content_type, css = resolve_static("/static/console.css")
+        self.assertEqual(status, 200)
+        self.assertIn(".combo-option", css)
+        self.assertIn(".combo-list", css)
+
+
 if __name__ == "__main__":
     unittest.main()

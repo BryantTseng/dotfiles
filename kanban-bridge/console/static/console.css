@@ -59,6 +59,23 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .model-stack { display: grid; gap: 6px; }
 .model-row { display: flex; gap: 6px; align-items: center; }
 .model-row select { flex: 1; min-width: 0; }
+.combo { position: relative; }
+.model-row .combo { flex: 1; min-width: 0; }
+.combo-list {
+  position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30;
+  max-height: 260px; overflow-y: auto; background: var(--card);
+  border: 1px solid var(--border); border-radius: 8px; padding: 4px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+.combo-list.hidden { display: none; }
+.combo-option {
+  padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.combo-option:hover, .combo-option.active { background: #1f2937; }
+.combo-price { color: var(--muted); font-size: 0.74rem; }
+.combo-empty { padding: 6px 8px; color: var(--muted); font-size: 0.8rem; }
 button.mini { padding: 5px 10px; font-size: 0.78rem; }
 .row-actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
 #toast { font-size: 0.85rem; color: var(--green); }

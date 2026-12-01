@@ -6,7 +6,8 @@ NAV = "settings"
 BODY = """  <div class="card">
     <h2>Provider &amp; Model Fallback Settings</h2>
     <div class="hint" style="margin-bottom:12px;">
-      Model fields accept a comma-separated fallback list (e.g. <code>openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5</code>). On quota, rate-limit, or provider errors, the bridge automatically tries the next model in order.
+      Model fields accept a comma-separated fallback list (e.g. <code>openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5</code>). On quota, rate-limit, or provider errors, the bridge automatically tries the next model in order.<br>
+      Model fields are searchable: type to filter the catalog (prices shown inline), or enter any custom model id.
     </div>
     <form id="settings-form" onsubmit="return saveSettings(false)">
       <div class="form-grid">
