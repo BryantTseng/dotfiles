@@ -4,6 +4,7 @@
 let formDirty = false;
 let orModels = [];
 let agyModels = [];
+let opencodeModels = [];
 let currentSettings = {};
 
 const MODEL_FIELDS = [
@@ -18,13 +19,8 @@ const SINGLE_MODEL_FIELDS = new Set(["BRIDGE_WORKER_MODEL"]);
 
 const STATIC_CATALOGS = {
   opencode: [
-    "openrouter/google/gemini-2.5-flash",
-    "openrouter/google/gemini-2.5-pro",
-    "openrouter/google/gemini-2.5-flash-lite",
-    "openrouter/anthropic/claude-haiku-5.5",
-    "openrouter/mistralai/devstral-2512",
-    "openrouter/deepseek/deepseek-v4.1-flash",
-    "openrouter/z-ai/glm-5.3",
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode/deepseek-v4.1-flash",
   ],
   agy: [
     "gemini-4-neon-high",
@@ -74,7 +70,7 @@ function getFieldProvider(field) {
 
 function valueMatchesProvider(val, prov) {
   if (!val) return true;
-  if (prov === "opencode") return val.startsWith("openrouter/") || !val.includes("gemini-4-");
+  if (prov === "opencode") return val.includes("/") || !val.includes("gemini-4-");
   return !val.startsWith("openrouter/");
 }
 
@@ -93,6 +89,14 @@ function buildOptionsForField(field, selectedValues) {
     if (valueMatchesProvider(v, prov)) addOpt(v, v);
   }
   if (prov === "opencode") {
+    const priceByOpenrouterId = new Map(orModels.map(m => [m.openrouter_id, m]));
+    for (const m of opencodeModels) {
+      const priced = priceByOpenrouterId.get(m.id);
+      const label = priced
+        ? `${m.id} ($${priced.input_per_m}/M in · $${priced.output_per_m}/M out)`
+        : (m.label || m.id);
+      addOpt(m.id, label);
+    }
     for (const m of orModels) {
       addOpt(m.openrouter_id, `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)`);
     }
@@ -387,6 +391,7 @@ async function loadModelSuggestions() {
     const data = await Console.fetchJSON("/api/models?limit=2000");
     orModels = data.models || [];
     agyModels = data.agy_models || [];
+    opencodeModels = data.opencode_models || [];
     if (!formDirty) {
       for (const f of MODEL_FIELDS) {
         renderModelField(f, Console.parseList(currentSettings[f]));

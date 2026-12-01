@@ -130,6 +130,8 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertNotIn("onModelSelectChange", js)
         # Debounced server-side fallback for ids missing from the cached catalog.
         self.assertIn("/api/models?q=", js)
+        # OpenCode picker is sourced from the local `opencode models` catalog.
+        self.assertIn("opencode_models", js)
 
     def test_console_css_styles_combobox(self):
         status, _content_type, css = resolve_static("/static/console.css")
